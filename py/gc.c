@@ -479,6 +479,15 @@ static mp_state_mem_area_t *gc_get_ptr_area(const void *ptr) {
     && ptr < (void *)MP_STATE_MEM(area).gc_pool_end         /* must be below end of pool */ \
     )
 
+#if MP_DBG_SWEEP
+// Watched qstr name (default the §4p "churn"); override with
+// -DMP_DBG_SWEEP_WATCH='"name"' to follow a different runtime-interned qstr.
+#ifndef MP_DBG_SWEEP_WATCH
+#define MP_DBG_SWEEP_WATCH "churn"
+#endif
+extern size_t gc_dbg_watch_block;       // chunk block holding the watched qstr (0 = off)
+static void dsw_s(const char *s);
+static void dsw_h(unsigned long v, int nd);
 #endif
 
 #ifdef TRACE_MARK
@@ -501,6 +510,9 @@ static mp_state_mem_area_t *gc_get_ptr_area(const void *ptr) {
 #endif
 
 void gc_collect_start(void) {
+    #if MP_DBG_SWEEP
+    dsw_s("GCS\n");
+    #endif
     gc_collect_start_common();
     #if MICROPY_GC_ALLOC_THRESHOLD
     MP_STATE_MEM(gc_alloc_amount) = 0;
@@ -546,6 +558,15 @@ void gc_collect_root(void **ptrs, size_t len) {
         }
         #endif
         size_t block = BLOCK_FROM_PTR(area, ptr);
+        #if MP_DBG_SWEEP
+        if (gc_dbg_watch_block && block == gc_dbg_watch_block) {
+            dsw_s("ROOT wb=");
+            dsw_h(block, 4);
+            dsw_s(" k=");
+            dsw_h((unsigned long)ATB_GET_KIND(area, block), 1);
+            dsw_s("\n");
+        }
+        #endif
         if (ATB_GET_KIND(area, block) == AT_HEAD) {
             // An unmarked head: mark it, and mark all its children
             TRACE_MARK_R(ptr_block, ptr);
@@ -610,6 +631,17 @@ static void gc_mark_subtree(size_t block)
             mp_state_mem_area_t *ptr_area = area;
             #endif
             size_t ptr_block = BLOCK_FROM_PTR(ptr_area, ptr);
+            #if MP_DBG_SWEEP
+            if (gc_dbg_watch_block && ptr_block == gc_dbg_watch_block) {
+                dsw_s("CHILD wb=");
+                dsw_h(ptr_block, 4);
+                dsw_s(" k=");
+                dsw_h((unsigned long)ATB_GET_KIND(ptr_area, ptr_block), 1);
+                dsw_s(" par=");
+                dsw_h(block, 4);
+                dsw_s("\n");
+            }
+            #endif
             if (ATB_GET_KIND(ptr_area, ptr_block) != AT_HEAD) {
                 // This block is already marked.
                 continue;
@@ -750,6 +782,62 @@ static void gc_sweep_run_finalisers(void) {
     #endif
 }
 
+#if MP_DBG_SWEEP
+// --- §4q freed-while-live MARK-phase probe (gc.c-native size_t idioms) -------
+// The port (main.c) calls gc_dbg_set_watch(qstr_str(<"churn">)) at each
+// gc_collect entry; we record the block holding that string.  At the START of
+// gc_sweep_free_blocks (mark phase fully done), we walk back to the chunk HEAD
+// and print its ATB kind:
+//   hk==3 (AT_MARK)  -> chunk WAS marked, will be kept (bug not here);
+//   hk==1 (AT_HEAD)  -> chunk NOT marked -> about to be swept WHILE LIVE
+//                       (the §4p freed-while-live mechanism: the marking link
+//                        from last_pool->pool->qstrs[] to this chunk broke).
+// Unlike the port's dbg_churn_atb (a buggy long-index far read), this uses the
+// exact size_t-typed BLOCK_FROM_PTR / ATB_GET_KIND that gc.c itself uses, so it
+// is as trustworthy as the collector.
+extern void mp_hal_stdout_tx_strn(const char *str, size_t len);
+size_t gc_dbg_watch_block;
+static void dsw_s(const char *s) {
+    size_t n = 0;
+    while (s[n]) {
+        n++;
+    }
+    mp_hal_stdout_tx_strn(s, n);
+}
+static void dsw_h(unsigned long v, int nd) {
+    char b[8];
+    int i;
+    for (i = nd - 1; i >= 0; i--) {
+        int d = (int)(v & 0xF);
+        b[i] = (char)(d < 10 ? '0' + d : 'A' + d - 10);
+        v >>= 4;
+    }
+    mp_hal_stdout_tx_strn(b, nd);
+}
+// Look up the "churn" qstr and record its chunk block as an INTEGER global.
+// CRUCIAL: do the whole lookup here, in this helper's own (deep) frame, and
+// keep only the integer block.  If the caller (gc_collect) ever held the chunk
+// POINTER in its frame, the conservative C-stack scan that runs later in the
+// same gc_collect would pick it up as a false-positive root and MARK the chunk
+// — masking the very freed-while-live bug we are trying to observe (the §4k/§4o
+// "instrumentation hides it" heisenbug, now understood: the observer's own
+// pointer is the root).  This frame is deeper than gc_collect's &stack_dummy,
+// so its transient `p` is below the scan window and never roots the chunk.
+void gc_dbg_update_watch(void) {
+    mp_state_mem_area_t *area = &MP_STATE_MEM(area);
+    qstr q = qstr_find_strn(MP_DBG_SWEEP_WATCH, sizeof(MP_DBG_SWEEP_WATCH) - 1);
+    const char *p = q ? qstr_str(q) : (const char *)0;
+    gc_dbg_watch_block = 0;
+    if (p == (const char *)0) {
+        return;
+    }
+    if ((byte *)p < area->gc_pool_start || (byte *)p >= area->gc_pool_end) {
+        return;
+    }
+    gc_dbg_watch_block = BLOCK_FROM_PTR(area, p);
+}
+#endif
+
 // Free unmarked heads and their tails
 static void gc_sweep_free_blocks(void) {
     #if MICROPY_PY_GC_COLLECT_RETVAL
@@ -764,8 +852,38 @@ static void gc_sweep_free_blocks(void) {
         size_t last_used_block = 0;
         assert(area->gc_last_used_block < area->gc_alloc_table_byte_len * BLOCKS_PER_ATB);
 
+        #if MP_DBG_SWEEP
+        if (gc_dbg_watch_block) {
+            size_t hb = gc_dbg_watch_block;
+            while (hb > 0 && ATB_GET_KIND(area, hb) == AT_TAIL) {
+                hb--;
+            }
+            dsw_s("PRESWP wb=");
+            dsw_h(gc_dbg_watch_block, 4);
+            dsw_s(" hb=");
+            dsw_h(hb, 4);
+            dsw_s(" hk=");
+            dsw_h((unsigned long)ATB_GET_KIND(area, hb), 1);
+            dsw_s(" wk=");
+            dsw_h((unsigned long)ATB_GET_KIND(area, gc_dbg_watch_block), 1);
+            dsw_s("\n");
+        }
+        #endif
+
         for (size_t block = 0; block <= area->gc_last_used_block; block++) {
             MICROPY_GC_HOOK_LOOP(block);
+            #if MP_DBG_SWEEP
+            if (gc_dbg_watch_block && block == gc_dbg_watch_block
+                && ATB_GET_KIND(area, block) != AT_MARK) {
+                dsw_s("SWPLIVE wb=");
+                dsw_h(block, 4);
+                dsw_s(" k=");
+                dsw_h((unsigned long)ATB_GET_KIND(area, block), 1);
+                dsw_s(" ft=");
+                dsw_h((unsigned long)free_tail, 1);
+                dsw_s("\n");
+            }
+            #endif
             switch (ATB_GET_KIND(area, block)) {
                 case AT_HEAD:
                     free_tail = 1;

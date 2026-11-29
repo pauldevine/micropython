@@ -41,7 +41,18 @@ int main(int argc, char **argv) {
     #endif
     mp_init();
     #if MICROPY_ENABLE_COMPILER
-    #if MICROPY_REPL_EVENT_DRIVEN
+    #if 1
+    // Faithful repro of the dos8086 Victor path: read ALL of stdin and run it
+    // as a single FILE_INPUT compilation unit (NOT line-by-line REPL).  Lets
+    // grammar/codegen gaps be bisected on host in seconds instead of via a
+    // multi-minute MAME Victor run.
+    {
+        static char src[8192];
+        size_t n = fread(src, 1, sizeof(src) - 1, stdin);
+        src[n] = 0;
+        do_str(src, MP_PARSE_FILE_INPUT);
+    }
+    #elif MICROPY_REPL_EVENT_DRIVEN
     pyexec_event_repl_init();
     for (;;) {
         int c = mp_hal_stdin_rx_chr();
