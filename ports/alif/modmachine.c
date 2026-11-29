@@ -30,14 +30,55 @@
 #include "lptimer_ext.h"
 #include "modmachine.h"
 #include "se_services.h"
+#include "system_tick.h"
 #include "tusb.h"
 
-extern void dcd_uninit(void);
+// Use 4 bytes of backup SRAM to store the reset cause state.
+// Note that this will be reset to a random value upon power on.
+#define RESET_CAUSE_STATE_PTR ((uint32_t *)MP_BACKUP_STATE_BASE)
+#define RESET_CAUSE_VALID_MASK (0xfffffff0)
+#define RESET_CAUSE_VALID (0xa170)
 
 #define MICROPY_PY_MACHINE_EXTRA_GLOBALS \
     { MP_ROM_QSTR(MP_QSTR_Pin),                 MP_ROM_PTR(&machine_pin_type) }, \
     { MP_ROM_QSTR(MP_QSTR_Timer),               MP_ROM_PTR(&machine_timer_type) }, \
     { MP_ROM_QSTR(MP_QSTR_RTC),                 MP_ROM_PTR(&machine_rtc_type) }, \
+    \
+    { MP_ROM_QSTR(MP_QSTR_PWRON_RESET),         MP_ROM_INT(MACHINE_RESET_PWRON) }, \
+    { MP_ROM_QSTR(MP_QSTR_HARD_RESET),          MP_ROM_INT(MACHINE_RESET_HARD) }, \
+    { MP_ROM_QSTR(MP_QSTR_WDT_RESET),           MP_ROM_INT(MACHINE_RESET_WDT) }, \
+    { MP_ROM_QSTR(MP_QSTR_DEEPSLEEP_RESET),     MP_ROM_INT(MACHINE_RESET_DEEPSLEEP) }, \
+    { MP_ROM_QSTR(MP_QSTR_SOFT_RESET),          MP_ROM_INT(MACHINE_RESET_SOFT) }, \
+
+enum {
+    MACHINE_RESET_PWRON = 1,
+    MACHINE_RESET_HARD,
+    MACHINE_RESET_WDT,
+    MACHINE_RESET_DEEPSLEEP,
+    MACHINE_RESET_SOFT,
+};
+
+static uint8_t reset_cause;
+
+void machine_init(void) {
+    // Get the current reset cause.
+    if ((*RESET_CAUSE_STATE_PTR & RESET_CAUSE_VALID_MASK) == RESET_CAUSE_VALID) {
+        reset_cause = *RESET_CAUSE_STATE_PTR & 0xf;
+    } else {
+        reset_cause = MACHINE_RESET_PWRON;
+    }
+
+    // Set the reset cause state in case there is a spontaneous hard reset.
+    *RESET_CAUSE_STATE_PTR = RESET_CAUSE_VALID | MACHINE_RESET_HARD;
+}
+
+void machine_set_wdt_reset(void) {
+    *RESET_CAUSE_STATE_PTR = RESET_CAUSE_VALID | MACHINE_RESET_WDT;
+}
+
+void machine_set_soft_reset(void) {
+    reset_cause = MACHINE_RESET_SOFT;
+}
 
 static void mp_machine_idle(void) {
     mp_event_wait_indefinite();
@@ -50,7 +91,12 @@ static mp_obj_t mp_machine_unique_id(void) {
 }
 
 MP_NORETURN static void mp_machine_reset(void) {
+    *RESET_CAUSE_STATE_PTR = RESET_CAUSE_VALID | MACHINE_RESET_HARD;
     se_services_reset_soc();
+}
+
+static mp_int_t mp_machine_reset_cause(void) {
+    return reset_cause;
 }
 
 MP_NORETURN void mp_machine_bootloader(size_t n_args, const mp_obj_t *args) {
@@ -61,11 +107,6 @@ MP_NORETURN void mp_machine_bootloader(size_t n_args, const mp_obj_t *args) {
     while (1) {
         ;
     }
-}
-
-static mp_int_t mp_machine_reset_cause(void) {
-    // TODO
-    return 0;
 }
 
 static mp_obj_t mp_machine_get_freq(void) {
@@ -84,10 +125,8 @@ static void mp_machine_enable_usb(bool enable) {
     } else {
         // Disconnect USB device.
         tud_disconnect();
-        // Deinitialize TinyUSB.
+        // Deinitialize TinyUSB and DCD (disables IRQs).
         tud_deinit(TUD_OPT_RHPORT);
-        // Deinitialize DCD (disables IRQs).
-        dcd_uninit();
     }
 }
 #endif
@@ -127,6 +166,9 @@ static void mp_machine_lightsleep(size_t n_args, const mp_obj_t *args) {
 
     __disable_irq();
 
+    // A pending system tick would make the WFI return immediately.
+    system_tick_irq_suspend();
+
     mp_machine_config_wakeup(sleep_ms, true);
 
     // This enters the deepest possible CPU sleep state, without
@@ -134,6 +176,8 @@ static void mp_machine_lightsleep(size_t n_args, const mp_obj_t *args) {
     pm_core_enter_deep_sleep();
 
     mp_machine_config_wakeup(sleep_ms, false);
+
+    system_tick_irq_resume();
 
     __enable_irq();
 
@@ -163,6 +207,31 @@ MP_NORETURN static void mp_machine_deepsleep(size_t n_args, const mp_obj_t *args
     __disable_irq();
 
     mp_machine_config_wakeup(sleep_ms, true);
+
+    // Set the reset cause for when the device wakes up.
+    *RESET_CAUSE_STATE_PTR = RESET_CAUSE_VALID | MACHINE_RESET_DEEPSLEEP;
+
+    // Disable all IRQs except those that can wake the device, so the sleep isn't aborted.
+    #define IRQ_KEEP_MASK(i, irq) ((i) == (irq) / 32 ? (1U << ((irq) % 32)) : 0)
+    for (size_t i = 0; i < MP_ARRAY_SIZE(NVIC->ICER); ++i) {
+        uint32_t keep = 0;
+        keep |= IRQ_KEEP_MASK(i, LPRTC_IRQ_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_COMB_IRQ_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPTIMER0_IRQ_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ0_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ1_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ2_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ3_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ4_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ5_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ6_IRQn);
+        keep |= IRQ_KEEP_MASK(i, LPGPIO_IRQ7_IRQn);
+        NVIC->ICER[i] = ~keep;
+    }
+
+    // Stop SysTick, and clear pending system exceptions.
+    SysTick->CTRL = 0;
+    SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
 
     // If power is removed from the subsystem, the function does
     // not return, and the CPU will reboot when/if the subsystem

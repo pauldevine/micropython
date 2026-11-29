@@ -27,6 +27,9 @@
 #include "py/mphal.h"
 #include "irq.h"
 #include "powerctrl.h"
+#if defined(STM32N6)
+#include "xspi.h"
+#endif
 
 #if defined(STM32WB)
 void stm32_system_init(void) {
@@ -417,6 +420,16 @@ void SystemClock_Config(void) {
 #elif defined(STM32N6)
 
 void SystemClock_Config(void) {
+    // Write back the detected VDDCORE supply (SDEN reads 0 if the SMPS is bypassed).
+    // Low-power modes can't be entered until this has been written once after power-on.
+    LL_PWR_ConfigSupply(LL_PWR_GetSupply());
+
+    #if MICROPY_HW_RUNS_FROM_EXT_FLASH
+    // This code runs from the external flash, which is clocked from HCLK, so run the
+    // flash at its slower setup clock while the system clock changes.
+    xspi_set_slow_clock(true);
+    #endif
+
     // Enable HSI.
     LL_RCC_HSI_Enable();
     while (!LL_RCC_HSI_IsReady()) {
@@ -435,10 +448,13 @@ void SystemClock_Config(void) {
     // Disable all ICx clocks.
     RCC->DIVENCR = 0x000fffff;
 
-    // This doesn't work, VOSRDY never becomes active.
-    #if 0
+    #if defined(MICROPY_HW_VDDCORE_OVERDRIVE_PIN)
+    // Select the external SMPS's overdrive VDDCORE, then voltage scaling range 0, for 800MHz.
+    // VOSRDY may never come without overdrive, so the wait is bounded.
+    mp_hal_pin_output(MICROPY_HW_VDDCORE_OVERDRIVE_PIN);
+    mp_hal_pin_high(MICROPY_HW_VDDCORE_OVERDRIVE_PIN);
     LL_PWR_SetRegulVoltageScaling(LL_PWR_REGU_VOLTAGE_SCALE0);
-    while (!LL_PWR_IsActiveFlag_VOSRDY()) {
+    for (uint32_t i = 0; i < 1000000 && !LL_PWR_IsActiveFlag_VOSRDY(); ++i) {
     }
     #endif
 
@@ -534,6 +550,10 @@ void SystemClock_Config(void) {
     // Reconfigure clock state and SysTick.
     SystemCoreClockUpdate();
     powerctrl_config_systick();
+
+    #if MICROPY_HW_RUNS_FROM_EXT_FLASH
+    xspi_set_slow_clock(false);
+    #endif
 }
 
 #elif defined(STM32WB)

@@ -39,7 +39,7 @@
 // as well as a fallback to generate MICROPY_GIT_TAG if the git repo or tags
 // are unavailable.
 #define MICROPY_VERSION_MAJOR 1
-#define MICROPY_VERSION_MINOR 29
+#define MICROPY_VERSION_MINOR 30
 #define MICROPY_VERSION_MICRO 0
 #define MICROPY_VERSION_PRERELEASE 1
 
@@ -287,6 +287,14 @@ typedef uint64_t mp_uint_t;
 // space at the end when no more strings need interning.
 #ifndef MICROPY_ALLOC_QSTR_CHUNK_INIT
 #define MICROPY_ALLOC_QSTR_CHUNK_INIT (128)
+#endif
+
+// A vstr that outgrows its buffer grows to at least alloc + (alloc >> shift):
+// 3 is +12.5% per growth, so building a large string (json.dumps, formatting)
+// takes O(log n) reallocations instead of one per 16 bytes. 0 keeps exact
+// growth of what is needed plus 16 bytes, which uses the least RAM.
+#ifndef MICROPY_ALLOC_VSTR_GROWTH_SHIFT
+#define MICROPY_ALLOC_VSTR_GROWTH_SHIFT (MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_EXTRA_FEATURES ? 3 : 0)
 #endif
 
 // Initial amount for lexer indentation level
@@ -712,6 +720,13 @@ typedef uint64_t mp_uint_t;
 #define MICROPY_OPT_MATH_FACTORIAL (MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_EXTRA_FEATURES)
 #endif
 
+// Whether to print JSON strings in runs of unescaped bytes rather than byte by
+// byte.  This is much faster for json.dumps() and print() of JSON, but costs
+// about 40 bytes of code size.
+#ifndef MICROPY_OPT_JSON_PRINTING
+#define MICROPY_OPT_JSON_PRINTING (MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_FULL_FEATURES)
+#endif
+
 /*****************************************************************************/
 /* Python internal features                                                  */
 
@@ -768,6 +783,13 @@ typedef uint64_t mp_uint_t;
 // Whether to include the garbage collector
 #ifndef MICROPY_ENABLE_GC
 #define MICROPY_ENABLE_GC (0)
+#endif
+
+// Allow allocations that contain no GC pointers (e.g. bytearray/array buffers)
+// to be tagged so the GC mark phase skips scanning their contents. Costs one
+// bit per heap block, and saves scanning large data buffers on every collection.
+#ifndef MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+#define MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS (MICROPY_ENABLE_GC && MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_BASIC_FEATURES)
 #endif
 
 // Whether the garbage-collected heap can be split over multiple memory areas.
@@ -1238,6 +1260,11 @@ typedef time_t mp_timestamp_t;
 #define MICROPY_VFS (0)
 #endif
 
+// Whether to include support for fast native block devices.
+#ifndef MICROPY_VFS_BLOCKDEV_NATIVE
+#define MICROPY_VFS_BLOCKDEV_NATIVE (0)
+#endif
+
 // Whether to include support for writable filesystems.
 #ifndef MICROPY_VFS_WRITABLE
 #define MICROPY_VFS_WRITABLE (1)
@@ -1362,12 +1389,17 @@ typedef time_t mp_timestamp_t;
 
 // Whether str object is proper unicode
 #ifndef MICROPY_PY_BUILTINS_STR_UNICODE
-#define MICROPY_PY_BUILTINS_STR_UNICODE (MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_EXTRA_FEATURES)
+#define MICROPY_PY_BUILTINS_STR_UNICODE (MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_BASIC_FEATURES)
 #endif
 
 // Whether to check for valid UTF-8 when converting bytes to str
 #ifndef MICROPY_PY_BUILTINS_STR_UNICODE_CHECK
 #define MICROPY_PY_BUILTINS_STR_UNICODE_CHECK (MICROPY_PY_BUILTINS_STR_UNICODE)
+#endif
+
+// Whether bytes.decode() supports the 'ignore' and 'replace' error handlers
+#ifndef MICROPY_PY_BUILTINS_BYTES_DECODE_ERRORS
+#define MICROPY_PY_BUILTINS_BYTES_DECODE_ERRORS (MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_EXTRA_FEATURES)
 #endif
 
 // Whether str.center() method provided
@@ -1421,7 +1453,7 @@ typedef time_t mp_timestamp_t;
 
 // Whether to support memoryview.itemsize attribute
 #ifndef MICROPY_PY_BUILTINS_MEMORYVIEW_ITEMSIZE
-#define MICROPY_PY_BUILTINS_MEMORYVIEW_ITEMSIZE (MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_EVERYTHING)
+#define MICROPY_PY_BUILTINS_MEMORYVIEW_ITEMSIZE (MICROPY_PY_MACHINE_MEM_BACKUP || MICROPY_CONFIG_ROM_LEVEL_AT_LEAST_BASIC_FEATURES)
 #endif
 
 // Whether to support set object
@@ -2089,6 +2121,11 @@ typedef time_t mp_timestamp_t;
 #define MICROPY_PY_MACHINE_MEMX (MICROPY_PY_MACHINE)
 #endif
 
+// Whether to provide the "machine.mem_backup" function
+#ifndef MICROPY_PY_MACHINE_MEM_BACKUP
+#define MICROPY_PY_MACHINE_MEM_BACKUP (0)
+#endif
+
 // Whether to provide the "machine.Signal" class
 #ifndef MICROPY_PY_MACHINE_SIGNAL
 #define MICROPY_PY_MACHINE_SIGNAL (MICROPY_PY_MACHINE)
@@ -2429,9 +2466,9 @@ typedef time_t mp_timestamp_t;
 // To annotate that code is unreachable
 #ifndef MP_UNREACHABLE
 #if defined(__GNUC__)
-#define MP_UNREACHABLE __builtin_unreachable();
+#define MP_UNREACHABLE __builtin_unreachable()
 #else
-#define MP_UNREACHABLE for (;;);
+#define MP_UNREACHABLE do {} while (1)
 #endif
 #endif
 
@@ -2490,6 +2527,28 @@ typedef time_t mp_timestamp_t;
 #else
 #define MICROPY_USE_GCC_MUL_OVERFLOW_INTRINSIC (0)
 #endif
+#endif
+
+// Whether mp_printf handles the "l" length modifier
+#ifndef MICOPY_PRINTF_L_FORMAT
+#if (MP_INT_MAX > INT_MAX && MP_INT_MAX == LONG_MAX) || defined(MICROPY_UNIX_COVERAGE)
+#define MICOPY_PRINTF_L_FORMAT (1)
+#else
+#define MICOPY_PRINTF_L_FORMAT (0)
+#endif
+#endif
+
+// Whether mp_printf handles the "ll" length modifier
+#ifndef MICOPY_PRINTF_LL_FORMAT
+#if (MP_INT_MAX > LONG_MAX) || defined(MICROPY_UNIX_COVERAGE)
+#define MICOPY_PRINTF_LL_FORMAT (1)
+#else
+#define MICOPY_PRINTF_LL_FORMAT (0)
+#endif
+#endif
+
+#if __GNUC__ >= 12 && MICOPY_PRINTF_LL_FORMAT
+#pragma MPCHECKS mpprint_support_ll
 #endif
 
 #endif // MICROPY_INCLUDED_PY_MPCONFIG_H

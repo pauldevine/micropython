@@ -3,6 +3,8 @@
  *
  * Original template from ST Cube library.  See below for header.
  *
+ * SPDX-License-Identifier: MIT AND BSD-3-Clause
+ *
  * The MIT License (MIT)
  *
  * Copyright (c) 2013, 2014 Damien P. George
@@ -561,11 +563,8 @@ void TAMP_STAMP_IRQHandler(void) {
 #endif
 
 #if !defined(STM32U5)
-#if defined(STM32H5)
+#if defined(STM32H5) || defined(STM32N6)
 void RTC_IRQHandler(void)
-#elif defined(STM32N6)
-#define RTC_WKUP_IRQn RTC_S_IRQn
-void RTC_S_IRQHandler(void)
 #else
 void RTC_WKUP_IRQHandler(void)
 #endif
@@ -582,12 +581,6 @@ void RTC_WKUP_IRQHandler(void)
     #endif
     Handle_EXTI_Irq(EXTI_RTC_WAKEUP); // clear EXTI flag and execute optional callback
     IRQ_EXIT(RTC_WKUP_IRQn);
-}
-#endif
-
-#if defined(STM32N6)
-void RTC_IRQHandler(void) {
-    RTC_S_IRQHandler();
 }
 #endif
 
@@ -678,7 +671,7 @@ void TIM1_UP_TIM16_IRQHandler(void) {
 }
 #endif
 
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(STM32N6)
 void TIM1_UP_IRQHandler(void) {
     IRQ_ENTER(TIM1_UP_IRQn);
     timer_irq_handler(1);
@@ -730,6 +723,9 @@ void TIM3_IRQHandler(void) {
 void TIM4_IRQHandler(void) {
     IRQ_ENTER(TIM4_IRQn);
     timer_irq_handler(4);
+    #if MICROPY_HW_ENABLE_SERVO && MICROPY_HW_SERVO_TIM == 4
+    HAL_TIM_IRQHandler(&servo_tim_handle);
+    #endif
     IRQ_EXIT(TIM4_IRQn);
 }
 #endif
@@ -737,7 +733,9 @@ void TIM4_IRQHandler(void) {
 void TIM5_IRQHandler(void) {
     IRQ_ENTER(TIM5_IRQn);
     timer_irq_handler(5);
-    HAL_TIM_IRQHandler(&TIM5_Handle);
+    #if MICROPY_HW_SERVO_TIM == 5
+    HAL_TIM_IRQHandler(&servo_tim_handle);
+    #endif
     IRQ_EXIT(TIM5_IRQn);
 }
 
@@ -1041,6 +1039,22 @@ void USART10_IRQHandler(void) {
     IRQ_ENTER(USART10_IRQn);
     uart_irq_handler(10);
     IRQ_EXIT(USART10_IRQn);
+}
+#endif
+
+#if defined(USART11)
+void USART11_IRQHandler(void) {
+    IRQ_ENTER(USART11_IRQn);
+    uart_irq_handler(11);
+    IRQ_EXIT(USART11_IRQn);
+}
+#endif
+
+#if defined(UART12)
+void UART12_IRQHandler(void) {
+    IRQ_ENTER(UART12_IRQn);
+    uart_irq_handler(12);
+    IRQ_EXIT(UART12_IRQn);
 }
 #endif
 

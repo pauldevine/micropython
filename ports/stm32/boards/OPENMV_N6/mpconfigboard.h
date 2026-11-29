@@ -77,8 +77,17 @@
 #define MICROPY_HW_SPI4_MISO        (pyb_pin_SPI4_MISO)
 #define MICROPY_HW_SPI4_MOSI        (pyb_pin_SPI4_MOSI)
 
+// FDCAN bus
+#define MICROPY_HW_CAN1_NAME        "FDCAN1"
+#define MICROPY_HW_CAN1_TX          (pyb_pin_CAN1_TX)
+#define MICROPY_HW_CAN1_RX          (pyb_pin_CAN1_RX)
+// Support is not yet added for FDCAN CAN3 (see fdcan.c for details)
+// #define MICROPY_HW_CAN3_NAME        "FDCAN3"
+// #define MICROPY_HW_CAN3_TX          (pyb_pin_CAN3_TX)
+// #define MICROPY_HW_CAN3_RX          (pyb_pin_CAN3_RX)
+
 // USER is pulled high, and pressing the button makes the input go low.
-#define MICROPY_HW_USRSW_PIN        (pyb_pin_BUTTON)
+#define MICROPY_HW_USRSW_PIN        (pyb_pin_SW)
 #define MICROPY_HW_USRSW_PULL       (GPIO_NOPULL)
 #define MICROPY_HW_USRSW_EXTI_MODE  (GPIO_MODE_IT_FALLING)
 #define MICROPY_HW_USRSW_PRESSED    (0)
@@ -92,9 +101,16 @@
 
 // SD Card SDMMC
 // SD_VSELECT: low(default)=3.3V IO, high=1.8V IO
-// SD_RESET: drive low to turn off SD VCC (pulled high by default)
+// SD_RESET: drive low to turn off SD VCC (pulled high by default on UHS-I capable
+//   hardware, in which case it reads high at startup; reads low otherwise)
 // SD_DETECT: pulled high in hardware, goes low when SD inserted
 #define MICROPY_HW_SDCARD_SDMMC             (1)
+#define MICROPY_HW_SDCARD_VSELECT_PIN       (pyb_pin_SD_VSELECT)
+#define MICROPY_HW_SDCARD_RESET_PIN         (pyb_pin_SD_RESET)
+#define MICROPY_HW_SDCARD_SUPPORTS_UHS_PIN  (pyb_pin_SD_RESET)
+// UHS-I SDR104 at 200MHz (the SDMMC kernel clock is HCLK at 200MHz).
+#define MICROPY_HW_SDCARD_UHS_SWITCH_PATTERN (SDMMC_SDR104_SWITCH_PATTERN)
+#define MICROPY_HW_SDCARD_UHS_CLK_DIV       (0)
 #define MICROPY_HW_SDCARD_CK                (pyb_pin_SD_SDIO_CK)
 #define MICROPY_HW_SDCARD_CMD               (pyb_pin_SD_SDIO_CMD)
 #define MICROPY_HW_SDCARD_D0                (pyb_pin_SD_SDIO_D0)
@@ -149,11 +165,28 @@
 #define CYW43_WIFI_NVRAM_INCLUDE_FILE           "lib/cyw43-driver/firmware/wifi_nvram_1yn.h"
 #define CYW43_BT_FIRMWARE_INCLUDE_FILE          "lib/cyw43-driver/firmware/cyw43_btfw_1yn.h"
 
+// Morse Micro MM8108 802.11ah shield
+#if MICROPY_PY_NETWORK_HALOW_MORSE_MICRO
+#define MICROPY_HW_HALOW_MORSE_MICRO_SPI_ID                 (2)             // P0/P1/P2 are SPI2
+#define MICROPY_HW_HALOW_MORSE_MICRO_CS                     (pyb_pin_P3)
+#define MICROPY_HW_HALOW_MORSE_MICRO_IRQ                    (pyb_pin_P8)
+#define MICROPY_HW_HALOW_MORSE_MICRO_RESET                  (pyb_pin_P7)
+#define MICROPY_HW_HALOW_MORSE_MICRO_WAKE                   (pyb_pin_P9)
+#define MICROPY_HW_HALOW_MORSE_MICRO_BUSY                   (pyb_pin_P11)
+#define MICROPY_HW_HALOW_MORSE_MICRO_BUSY_INVERTED          (1)             // shield inverts BUSY
+#define MICROPY_HW_HALOW_MORSE_MICRO_SET_MSPLIM             (1)             // mboot leaves MSPLIM set
+#endif
+
 // Bluetooth config
 #define MICROPY_HW_BLE_UART_ID                  (PYB_UART_2)
 #define MICROPY_HW_BLE_UART_BAUDRATE            (115200)
 #define MICROPY_HW_BLE_UART_BAUDRATE_SECONDARY  (3000000)
 #define MICROPY_HW_BLE_UART_BAUDRATE_DOWNLOAD_FIRMWARE (3000000)
+
+// USB CDC config
+#define CFG_TUD_CDC_EP_BUFSIZE  (4096)
+#define CFG_TUD_CDC_RX_BUFSIZE  (4096)
+#define CFG_TUD_CDC_TX_BUFSIZE  (4096)
 
 /******************************************************************************/
 // Bootloader configuration

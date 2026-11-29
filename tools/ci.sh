@@ -17,16 +17,48 @@ fi
 ########################################################################################
 # general helper functions
 
+function _ci_gcc_plugin_verify {
+    plugin=$($1 -print-file-name=plugin/include/gcc-plugin.h)
+    if [ -e "$plugin" ] ; then
+        echo "$1: plugin header at $plugin"
+    else
+        echo "$1: required plugin header not found"
+        return 1
+    fi
+}
+
+function _ci_gcc_plugin_setup {
+    if [ $# -eq 0 ]; then
+        GCC_VER=$(echo __GNUC__ | gcc -P -E -)
+        sudo apt-get install gcc-${GCC_VER}-plugin-dev
+        _ci_gcc_plugin_verify gcc
+    else
+        GCC_VER=$(echo __GNUC__ | ${1}-gcc -P -E -)
+        sudo apt-get install gcc-${GCC_VER}-plugin-dev-${1//_/-}
+        _ci_gcc_plugin_verify ${1}-gcc
+    fi
+}
+
 function ci_gcc_arm_setup {
     sudo apt-get update
     sudo apt-get install gcc-arm-none-eabi libnewlib-arm-none-eabi
     arm-none-eabi-gcc --version
+    _ci_gcc_plugin_verify arm-none-eabi-gcc
 }
 
 function ci_gcc_riscv_setup {
     sudo apt-get update
     sudo apt-get install gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf
     riscv64-unknown-elf-gcc --version
+    _ci_gcc_plugin_verify riscv64-unknown-elf-gcc
+}
+
+function ci_gcc_ppc64_setup {
+    sudo apt-get update
+    sudo apt-get install gcc-powerpc64le-linux-gnu libc6-dev-ppc64el-cross
+    _ci_gcc_plugin_setup powerpc64le-linux-gnu
+    powerpc64le-linux-gnu-gcc --version
+    _ci_gcc_plugin_verify powerpc64le-linux-gnu-gcc
 }
 
 function ci_picotool_setup {
@@ -42,8 +74,7 @@ function ci_picotool_setup {
 # c code formatting
 
 function ci_c_code_formatting_setup {
-    sudo apt-get update
-    sudo apt-get install uncrustify
+    pip install micropython-uncrustify==1.0.0.post1
     uncrustify --version
 }
 
@@ -118,6 +149,7 @@ function ci_code_size_build {
             OUTFILE=$2
             IGNORE_ERRORS=$3
 
+            git restore ports/esp32/lockfiles/*  # esp32 port may update local lockfile
             git checkout --detach $COMMIT
             git submodule update --init $SUBMODULES
             git show -s
@@ -136,7 +168,7 @@ function ci_code_size_build {
         if _ci_is_git_merge "$COMPARISON"; then
             echo "BUILDING $(git log --oneline -1 --format='%s [merge of %h]' ${COMPARISON}^2)"
         else
-            echo "BUILDING $(git log --oneline -1 --formta='%s [%h]' ${COMPARISON})"
+            echo "BUILDING $(git log --oneline -1 --format='%s [%h]' ${COMPARISON})"
         fi > ~/size1
         code_size_build_step $COMPARISON ~/size1 false
     )
@@ -153,6 +185,7 @@ function ci_code_size_report {
 function ci_mpy_format_setup {
     sudo apt-get update
     sudo pip3 install pyelftools
+    _ci_gcc_plugin_setup
     python3 --version
 }
 
@@ -246,23 +279,29 @@ function ci_esp32_build_common {
     make ${MAKEOPTS} -C ports/esp32 submodules
 }
 
-function ci_esp32_build_cmod_spiram_s2 {
+function ci_esp32_build_cmod_spiram_d2wd {
     ci_esp32_build_common
 
+    # Combined USER_C_MODULES + freeze manifest test on ESP32_GENERIC.
     make ${MAKEOPTS} -C ports/esp32 \
         USER_C_MODULES=../../../examples/usercmodule/micropython.cmake \
-        FROZEN_MANIFEST=$(pwd)/ports/esp32/boards/manifest_test.py
+        FROZEN_MANIFEST="$(pwd)/ports/esp32/boards/manifest_test.py"
 
     # Test building native .mpy with xtensawin architecture.
     ci_native_mpy_modules_build xtensawin
 
-    make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC BOARD_VARIANT=SPIRAM
-    make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_S2
+    # Test the c_module() codepath on the SPIRAM variant.
+    make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC BOARD_VARIANT=SPIRAM \
+        FROZEN_MANIFEST="$(pwd)/tests/tools/manifest_c_module.py"
+
+    # D2WD is the variant with smallest application partition in flash
+    make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC BOARD_VARIANT=D2WD
 }
 
-function ci_esp32_build_s3_c3 {
+function ci_esp32_build_s2_s3_c3 {
     ci_esp32_build_common
 
+    make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_S2
     make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_S3
     make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_C3
 }
@@ -275,9 +314,10 @@ function ci_esp32_build_c2_c5_c6 {
     make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_C6
 }
 
-function ci_esp32_build_p4 {
+function ci_esp32_build_h2_p4 {
     ci_esp32_build_common
 
+    make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_H2
     make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_P4
     make ${MAKEOPTS} -C ports/esp32 BOARD=ESP32_GENERIC_P4 BOARD_VARIANT=C6_WIFI
 }
@@ -343,16 +383,43 @@ function ci_nrf_build {
 }
 
 ########################################################################################
-# ports/powerpc
+# ports/pic16bit
 
-function ci_powerpc_setup {
+function ci_pic16bit_setup {
+    # cribbed from https://github.com/marketplace/actions/setup-microchip-xc-compiler
+    sudo dpkg --add-architecture i386
     sudo apt-get update
-    sudo apt-get install gcc-powerpc64le-linux-gnu libc6-dev-ppc64el-cross
+    sudo apt-get install libc6:i386 libx11-6:i386 libxext6:i386 libstdc++6:i386 libexpat1:i386
+    INSTALLER=xc16-v2.10-full-install-linux64-installer.run
+    # cache action is used to keep a copy of the installer, save on download traffic
+    [ -e ./${INSTALLER} ] || wget --no-verbose https://ww1.microchip.com/downloads/aemDocuments/documents/DEV/ProductDocuments/SoftwareTools/${INSTALLER}
+    chmod +x ./${INSTALLER}
+    sudo ./${INSTALLER} --mode unattended --netservername localhost --prefix /opt/microchip/xc16/v2.10
 }
 
-function ci_powerpc_build {
-    make ${MAKEOPTS} -C ports/powerpc UART=potato
-    make ${MAKEOPTS} -C ports/powerpc UART=lpc_serial
+function ci_pic16bit_build {
+    make ${MAKEOPTS} -C mpy-cross
+    make ${MAKEOPTS} -C ports/pic16bit submodules
+    make ${MAKEOPTS} -C ports/pic16bit
+}
+
+########################################################################################
+# ports/psoc-edge
+
+function ci_psoc_edge_setup {
+    ci_gcc_arm_setup
+    # installing edgeprotecttools requires uninstalling some default Python packages
+    # from the system, but then we need to reinstall pip so the binary is available
+    # (as on recent Ubuntu it's uninstalled with python3-packaging.)
+    sudo apt-get remove python3-packaging python3-jsonschema python3-cryptography
+    sudo apt-get install python3-pip
+    sudo pip3 install edgeprotecttools
+}
+
+function ci_psoc_edge_build {
+    make ${MAKEOPTS} -C mpy-cross
+    make ${MAKEOPTS} -C ports/psoc-edge submodules
+    make ${MAKEOPTS} -C ports/psoc-edge
 }
 
 ########################################################################################
@@ -385,6 +452,13 @@ function ci_qemu_setup_rv64 {
     qemu-system-riscv64 --version
 }
 
+function ci_qemu_setup_ppc64 {
+    ci_gcc_ppc64_setup
+    sudo apt-get update
+    sudo apt-get install qemu-system
+    qemu-system-ppc64 --version
+}
+
 function ci_qemu_build_arm_prepare {
     make ${MAKEOPTS} -C mpy-cross
     make ${MAKEOPTS} -C ports/qemu submodules
@@ -415,6 +489,7 @@ function ci_qemu_build_arm_thumb_softfp {
 
 function ci_qemu_build_arm_thumb_hardfp {
     ci_qemu_build_arm_prepare
+    make BOARD=MPS2_AN500 ${MAKEOPTS} -C ports/qemu submodules
     make BOARD=MPS2_AN500 ${MAKEOPTS} -C ports/qemu test_full
 
     # Test building native .mpy with all ARM-M hardfp architectures.
@@ -444,6 +519,12 @@ function ci_qemu_build_rv64 {
     # Test building and running native .mpy with rv64imc architecture.
     ci_native_mpy_modules_build rv64imc
     make ${MAKEOPTS} -C ports/qemu BOARD=VIRT_RV64 test_natmod
+}
+
+function ci_qemu_build_ppc64 {
+    make ${MAKEOPTS} -C mpy-cross
+    make ${MAKEOPTS} -C ports/qemu BOARD=POWERNV9 submodules
+    make ${MAKEOPTS} -C ports/qemu BOARD=POWERNV9 test
 }
 
 ########################################################################################
@@ -479,9 +560,11 @@ function ci_rp2_build {
     make ${MAKEOPTS} -C ports/rp2 submodules
     make ${MAKEOPTS} -C ports/rp2
     make ${MAKEOPTS} -C ports/rp2 BOARD=RPI_PICO_W submodules
+    # Legacy USER_C_MODULES coverage on RPI_PICO_W.
     make ${MAKEOPTS} -C ports/rp2 BOARD=RPI_PICO_W USER_C_MODULES=../../examples/usercmodule/micropython.cmake
     make ${MAKEOPTS} -C ports/rp2 BOARD=RPI_PICO2 submodules
-    make ${MAKEOPTS} -C ports/rp2 BOARD=RPI_PICO2
+    # Test c_module() on RPI_PICO2.
+    make ${MAKEOPTS} -C ports/rp2 BOARD=RPI_PICO2 FROZEN_MANIFEST="$(pwd)/tests/tools/manifest_c_module.py"
     make ${MAKEOPTS} -C ports/rp2 BOARD=W5100S_EVB_PICO submodules
     # This build doubles as a build test for disabling threads in the config
     make ${MAKEOPTS} -C ports/rp2 BOARD=W5100S_EVB_PICO CFLAGS_EXTRA=-DMICROPY_PY_THREAD=0
@@ -503,6 +586,7 @@ function ci_samd_build {
     make ${MAKEOPTS} -C ports/samd submodules
     make ${MAKEOPTS} -C ports/samd BOARD=ADAFRUIT_ITSYBITSY_M0_EXPRESS
     make ${MAKEOPTS} -C ports/samd BOARD=ADAFRUIT_ITSYBITSY_M4_EXPRESS
+    make ${MAKEOPTS} -C ports/samd BOARD=SPARKFUN_SAMD21_DEV_BREAKOUT
 }
 
 ########################################################################################
@@ -536,6 +620,12 @@ function ci_stm32_pyb_build {
     make ${MAKEOPTS} -C ports/stm32/mboot BOARD=PYBV10 CFLAGS_EXTRA='-DMBOOT_FSLOAD=1 -DMBOOT_VFS_LFS2=1'
     make ${MAKEOPTS} -C ports/stm32/mboot BOARD=PYBD_SF6
     make ${MAKEOPTS} -C ports/stm32/mboot BOARD=STM32F769DISC CFLAGS_EXTRA='-DMBOOT_ADDRESS_SPACE_64BIT=1 -DMBOOT_SDCARD_ADDR=0x100000000ULL -DMBOOT_SDCARD_BYTE_SIZE=0x400000000ULL -DMBOOT_FSLOAD=1 -DMBOOT_VFS_FAT=1'
+}
+
+function ci_stm32_build_cmod {
+    make ${MAKEOPTS} -C mpy-cross
+    make ${MAKEOPTS} -C ports/stm32 submodules
+    make ${MAKEOPTS} -C ports/stm32 BOARD=PYBV11 FROZEN_MANIFEST="$(pwd)/tests/tools/manifest_c_module.py"
 }
 
 function ci_stm32_nucleo_build {
@@ -591,7 +681,7 @@ CI_UNIX_OPTS_SYS_SETTRACE_STACKLESS=(
 )
 
 CI_UNIX_OPTS_QEMU_MIPS=(
-    CROSS_COMPILE=mips-linux-gnu-
+    CROSS_COMPILE=mips-buildroot-linux-gnu-
     VARIANT=coverage
     MICROPY_STANDALONE=1
 )
@@ -604,6 +694,18 @@ CI_UNIX_OPTS_QEMU_ARM=(
 
 CI_UNIX_OPTS_QEMU_RISCV64=(
     CROSS_COMPILE=riscv64-linux-gnu-
+    VARIANT=coverage
+    MICROPY_STANDALONE=1
+)
+
+CI_UNIX_OPTS_QEMU_LOONG64=(
+    CROSS_COMPILE=loongarch64-linux-gnu-
+    VARIANT=coverage
+    MICROPY_STANDALONE=1
+)
+
+CI_UNIX_OPTS_QEMU_X64=(
+    CROSS_COMPILE=x86_64-linux-gnu-
     VARIANT=coverage
     MICROPY_STANDALONE=1
 )
@@ -623,9 +725,12 @@ CI_UNIX_OPTS_SANITIZE_UNDEFINED=(
 CI_UNIX_OPTS_REPR_B=(
     VARIANT=standard
     CFLAGS_EXTRA="-DMICROPY_OBJ_REPR=MICROPY_OBJ_REPR_B -DMICROPY_PY_UCTYPES=0 -Dmp_int_t=int32_t -Dmp_uint_t=uint32_t"
-    MICROPY_FORCE_32BIT=1
     RUN_TESTS_MPY_CROSS_FLAGS="--mpy-cross-flags=\"-march=x86 -msmall-int-bits=30\""
+)
 
+CI_UNIX_OPTS_X86=(
+    CROSS_COMPILE=i686-linux-gnu-
+    RUN_TESTS_MPY_CROSS_FLAGS=${RUN_TESTS_MPY_CROSS_FLAGS:-"--mpy-cross-flags=\"-march=x86\""}
 )
 
 function ci_unix_build_helper {
@@ -665,6 +770,13 @@ function ci_unix_run_tests_full_helper {
     ci_unix_run_tests_full_extra $micropython
 }
 
+function ci_unix_run_native_mpy_tests_helper {
+    variant=$1
+    shift
+    MICROPYPATH=examples/natmod/features2 ./ports/unix/build-$variant/micropython -m features2
+    (cd tests && MICROPY_MICROPYTHON=../ports/unix/build-$variant/micropython ./run-natmodtests.py "$@" extmod/*.py)
+}
+
 function ci_native_mpy_modules_build {
     if [ "$1" = "" ]; then
         arch=x64
@@ -690,12 +802,28 @@ function ci_native_mpy_modules_32bit_build {
     ci_native_mpy_modules_build x86
 }
 
+function ci_native_mpy_modules_clang_build {
+    # This currently only supports the host architecture (assumed to be x64).
+    for natmod in btree deflate features1 features2 features3 features4 framebuf heapq random re
+    do
+        make -C examples/natmod/$natmod CC=clang
+    done
+}
+
+function ci_unix_minimal_setup {
+    _ci_gcc_plugin_setup
+}
+
 function ci_unix_minimal_build {
     make ${MAKEOPTS} -C ports/unix VARIANT=minimal
 }
 
 function ci_unix_minimal_run_tests {
     make -C ports/unix VARIANT=minimal test
+}
+
+function ci_unix_standard_setup {
+    _ci_gcc_plugin_setup
 }
 
 function ci_unix_standard_build {
@@ -707,6 +835,10 @@ function ci_unix_standard_run_tests {
     ci_unix_run_tests_full_helper standard
 }
 
+function ci_unix_standard_run_native_mpy_tests {
+    ci_unix_run_native_mpy_tests_helper standard "$@"
+}
+
 function ci_unix_standard_v2_build {
     ci_unix_build_helper VARIANT=standard MICROPY_PREVIEW_VERSION_2=1
     ci_unix_build_ffi_lib_helper gcc
@@ -716,17 +848,36 @@ function ci_unix_standard_v2_run_tests {
     ci_unix_run_tests_full_helper standard
 }
 
+function ci_unix_standard_error_terse_build {
+    ci_unix_build_helper VARIANT=standard CFLAGS_EXTRA="-DMICROPY_ERROR_REPORTING=MICROPY_ERROR_REPORTING_TERSE"
+}
+
+function ci_unix_standard_error_terse_run_tests {
+    make -C ports/unix VARIANT=standard test
+}
+
+function ci_unix_standard_error_none_build {
+    ci_unix_build_helper VARIANT=standard CFLAGS_EXTRA="-DMICROPY_ERROR_REPORTING=MICROPY_ERROR_REPORTING_NONE" MICROPY_ROM_TEXT_COMPRESSION=0
+}
+
+function ci_unix_standard_error_none_run_tests {
+    make -C ports/unix VARIANT=standard test
+}
+
 function ci_unix_coverage_setup {
     pip3 install setuptools
     pip3 install pyelftools
     pip3 install ar
+    _ci_gcc_plugin_setup
     gcc --version
     python3 --version
 }
 
 function ci_unix_coverage_build {
+    # MICROPY_USE_COMPILER_PLUGIN=gcc here ensures that the plugin doesn't silently break everywhere
+    make ${MAKEOPTS} -C mpy-cross MICROPY_USE_COMPILER_PLUGIN=gcc
     # note: the coverage variant incorporates ../../examples/usercmodule, set in mpconfigvariant.mk
-    ci_unix_build_helper VARIANT=coverage
+    ci_unix_build_helper VARIANT=coverage MICROPY_USE_COMPILER_PLUGIN=gcc
     ci_unix_build_ffi_lib_helper gcc
 }
 
@@ -742,6 +893,12 @@ function ci_unix_coverage_run_mpy_merge_tests {
     # Compile a selection of tests to .mpy and execute them, collecting the output.
     # None of the tests should SKIP.
     for inpy in $mptop/tests/basics/[acdel]*.py; do
+        if grep -q "import unittest" $inpy; then
+            # Merging >1 unittest-enabled module leads to unexpected
+            # results, as each file runs all previously registered unittest cases
+            echo "SKIPPING $inpy"
+            continue
+        fi
         test=$(basename $inpy .py)
         echo $test
         outmpy=$outdir/$test.mpy
@@ -759,27 +916,27 @@ function ci_unix_coverage_run_mpy_merge_tests {
 }
 
 function ci_unix_coverage_run_native_mpy_tests {
-    MICROPYPATH=examples/natmod/features2 ./ports/unix/build-coverage/micropython -m features2
-    (cd tests && ./run-natmodtests.py "$@" extmod/*.py)
+    ci_unix_run_native_mpy_tests_helper coverage "$@"
 }
 
 function ci_unix_32bit_setup {
     sudo dpkg --add-architecture i386
     sudo apt-get update
-    sudo apt-get install gcc-multilib g++-multilib libffi-dev:i386
+    sudo apt-get install gcc-i686-linux-gnu g++-i686-linux-gnu patchelf libffi-dev:i386
+    _ci_gcc_plugin_setup i686-linux-gnu
     python -m pip install pyelftools
     python -m pip install ar
-    gcc --version
+    i686-linux-gnu-gcc --version
     python3 --version
 }
 
 function ci_unix_coverage_32bit_build {
-    ci_unix_build_helper VARIANT=coverage MICROPY_FORCE_32BIT=1
-    ci_unix_build_ffi_lib_helper gcc -m32
+    ci_unix_build_helper VARIANT=coverage "${CI_UNIX_OPTS_X86[@]}"
+    ci_unix_build_ffi_lib_helper i686-linux-gnu-gcc
 }
 
 function ci_unix_coverage_32bit_run_tests {
-    ci_unix_run_tests_full_helper coverage MICROPY_FORCE_32BIT=1
+    ci_unix_run_tests_full_helper coverage "${CI_UNIX_OPTS_X86[@]}"
 }
 
 function ci_unix_coverage_32bit_run_native_mpy_tests {
@@ -787,8 +944,8 @@ function ci_unix_coverage_32bit_run_native_mpy_tests {
 }
 
 function ci_unix_nanbox_build {
-    ci_unix_build_helper VARIANT=nanbox CFLAGS_EXTRA="-DMICROPY_PY_MATH_CONSTANTS=1"
-    ci_unix_build_ffi_lib_helper gcc -m32
+    ci_unix_build_helper VARIANT=nanbox CFLAGS_EXTRA="-DMICROPY_PY_MATH_CONSTANTS=1" "${CI_UNIX_OPTS_X86[@]}"
+    ci_unix_build_ffi_lib_helper i686-linux-gnu-gcc
 }
 
 function ci_unix_nanbox_run_tests {
@@ -796,11 +953,16 @@ function ci_unix_nanbox_run_tests {
 }
 
 function ci_unix_longlong_build {
-    ci_unix_build_helper VARIANT=longlong "${CI_UNIX_OPTS_SANITIZE_UNDEFINED[@]}"
+    ci_unix_build_helper VARIANT=longlong "${CI_UNIX_OPTS_SANITIZE_UNDEFINED[@]}" "${CI_UNIX_OPTS_X86[@]}"
+    patchelf --add-rpath "/usr/i686-linux-gnu/lib" ports/unix/build-longlong/micropython
 }
 
 function ci_unix_longlong_run_tests {
     ci_unix_run_tests_full_helper longlong
+}
+
+function ci_unix_float_setup {
+    _ci_gcc_plugin_setup
 }
 
 function ci_unix_float_build {
@@ -825,6 +987,7 @@ function ci_unix_gil_enabled_run_tests {
 function ci_unix_clang_setup {
     sudo apt-get update
     sudo apt-get install clang
+    pip3 install ar pyelftools
     clang --version
 }
 
@@ -898,18 +1061,30 @@ function ci_unix_macos_run_tests {
     (cd tests && MICROPY_MICROPYTHON=../ports/unix/build-standard/micropython ./run-tests.py --exclude '(float_parse|float_parse_doubleprec|ffi_callback).py')
 }
 
+MIPS_TOOLCHAIN=mips32--glibc--stable-2025.08-1
+
 function ci_unix_qemu_mips_setup {
     sudo apt-get update
-    sudo apt-get install gcc-mips-linux-gnu g++-mips-linux-gnu libc6-mips-cross libltdl-dev
-    sudo apt-get install qemu-user-static
-    qemu-mips-static --version
+    sudo apt-get install libltdl-dev qemu-user-binfmt
+    MIPS_TARBALL=${MIPS_TOOLCHAIN}.tar.xz
+    # cache action is used to keep a copy of this tarball, save on download traffic
+    [ -e ${MIPS_TARBALL} ] || wget --no-verbose https://toolchains.bootlin.com/downloads/releases/toolchains/mips32/tarballs/${MIPS_TARBALL}
+    tar xf ${MIPS_TARBALL}
+    ./${MIPS_TOOLCHAIN}/bin/mips-buildroot-linux-gnu-gcc --version
+    _ci_gcc_plugin_verify ./${MIPS_TOOLCHAIN}/bin/mips-buildroot-linux-gnu-gcc
+    qemu-mips --version
+    # link the MIPS toolchain sysroot where qemu can find it
     sudo mkdir -p /usr/gnemul
-    sudo ln -s /usr/mips-linux-gnu /usr/gnemul/qemu-mips
+    sudo ln -s ${PWD}/${MIPS_TOOLCHAIN}/mips-buildroot-linux-gnu/sysroot /usr/gnemul/qemu-mips
+}
+
+function ci_unix_qemu_mips_path {
+    echo $(pwd)/${MIPS_TOOLCHAIN}/bin
 }
 
 function ci_unix_qemu_mips_build {
     ci_unix_build_helper "${CI_UNIX_OPTS_QEMU_MIPS[@]}"
-    ci_unix_build_ffi_lib_helper mips-linux-gnu-gcc
+    ci_unix_build_ffi_lib_helper mips-buildroot-linux-gnu-gcc
 }
 
 function ci_unix_qemu_mips_run_tests {
@@ -922,8 +1097,9 @@ function ci_unix_qemu_mips_run_tests {
 function ci_unix_qemu_arm_setup {
     sudo apt-get update
     sudo apt-get install gcc-arm-linux-gnueabi g++-arm-linux-gnueabi libltdl-dev
-    sudo apt-get install qemu-user-static
-    qemu-arm-static --version
+    sudo apt-get install qemu-user-binfmt
+    _ci_gcc_plugin_setup arm-linux-gnueabi
+    qemu-arm --version
     sudo mkdir -p /usr/gnemul
     sudo ln -s /usr/arm-linux-gnueabi /usr/gnemul/qemu-arm
 }
@@ -946,8 +1122,9 @@ function ci_unix_qemu_riscv64_setup {
     sudo apt-get install gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libltdl-dev
     python3 -m pip install pyelftools
     python3 -m pip install ar
-    sudo apt-get install qemu-user-static
-    qemu-riscv64-static --version
+    sudo apt-get install qemu-user-binfmt
+    qemu-riscv64 --version
+    _ci_gcc_plugin_setup riscv64-linux-gnu
     sudo mkdir -p /usr/gnemul
     sudo ln -s /usr/riscv64-linux-gnu /usr/gnemul/qemu-riscv64
 }
@@ -968,15 +1145,69 @@ function ci_unix_qemu_riscv64_run_tests {
     popd
 }
 
+function ci_unix_qemu_loong64_setup {
+    sudo apt-get update
+    sudo apt-get install gcc-14-loongarch64-linux-gnu g++-14-loongarch64-linux-gnu libc6-loong64-cross libltdl-dev
+    sudo apt-get install qemu-user-binfmt
+    qemu-loongarch64 --version
+    sudo mkdir -p /usr/gnemul
+    sudo ln -s /usr/loongarch64-linux-gnu /usr/gnemul/qemu-loongarch64
+    sudo ln -s /usr/bin/loongarch64-linux-gnu-gcc-14 /usr/bin/loongarch64-linux-gnu-gcc
+    sudo ln -s /usr/bin/loongarch64-linux-gnu-g++-14 /usr/bin/loongarch64-linux-gnu-g++
+    _ci_gcc_plugin_setup loongarch64-linux-gnu
+}
+
+function ci_unix_qemu_loong64_build {
+    ci_unix_build_helper "${CI_UNIX_OPTS_QEMU_LOONG64[@]}"
+    ci_unix_build_ffi_lib_helper loongarch64-linux-gnu-gcc
+}
+
+function ci_unix_qemu_loong64_run_tests {
+    # Issues with LOONG64 tests:
+    # - thread/stress_aes.py takes around 90 seconds
+    file ./ports/unix/build-coverage/micropython
+    (cd tests && MICROPY_MICROPYTHON=../ports/unix/build-coverage/micropython MICROPY_TEST_TIMEOUT=180 ./run-tests.py)
+}
+
+function ci_unix_qemu_x64_setup {
+    sudo apt-get update
+    sudo apt-get install gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libc6-amd64-cross libltdl-dev
+    sudo apt-get install qemu-user-binfmt
+    x86_64-linux-gnu-gcc --version
+    _ci_gcc_plugin_setup x86_64-linux-gnu
+    python3 -m pip install pyelftools
+    python3 -m pip install ar
+    qemu-x86_64 --version
+    sudo mkdir -p /usr/gnemul
+    sudo ln -s /usr/x86_64-linux-gnu /usr/gnemul/qemu-x86_64
+}
+
+function ci_unix_qemu_x64_build {
+    ci_unix_build_helper "${CI_UNIX_OPTS_QEMU_X64[@]}"
+    ci_unix_build_ffi_lib_helper x86_64-linux-gnu-gcc
+    ci_native_mpy_modules_build x64
+}
+
+function ci_unix_qemu_x64_run_tests {
+    # Issues with x64 tests on non-x64 hosts:
+    # - thread/stress_aes.py takes around 90 seconds
+    # - ports/unix/ffi_callback.py crashes QEMU (x86_64-binfmt-P: QEMU internal SIGSEGV {code=MAPERR, addr=0x20})
+    file ./ports/unix/build-coverage/micropython
+    pushd tests
+    MICROPY_MICROPYTHON=../ports/unix/build-coverage/micropython ./run-tests.py --exclude '(thread/stress_aes.py|ports/unix/ffi_callback.py)'
+    MICROPY_MICROPYTHON=../ports/unix/build-coverage/micropython ./run-natmodtests.py extmod/btree*.py extmod/deflate*.py extmod/framebuf*.py extmod/heapq*.py extmod/random_basic*.py extmod/re*.py
+    popd
+}
+
 function ci_unix_repr_b_build {
-    ci_unix_build_helper "${CI_UNIX_OPTS_REPR_B[@]}"
-    ci_unix_build_ffi_lib_helper gcc -m32
+    ci_unix_build_helper "${CI_UNIX_OPTS_REPR_B[@]}" "${CI_UNIX_OPTS_X86[@]}"
+    ci_unix_build_ffi_lib_helper i686-linux-gnu-gcc
 }
 
 function ci_unix_repr_b_run_tests {
     # ci_unix_run_tests_full_no_native_helper is not used due to
     # https://github.com/micropython/micropython/issues/18105
-    ci_unix_run_tests_helper "${CI_UNIX_OPTS_REPR_B[@]}"
+    ci_unix_run_tests_helper "${CI_UNIX_OPTS_REPR_B[@]}" "${CI_UNIX_OPTS_X86[@]}"
 }
 
 ########################################################################################
@@ -992,10 +1223,13 @@ function ci_webassembly_build {
     source emsdk/emsdk_env.sh
     make ${MAKEOPTS} -C ports/webassembly VARIANT=pyscript submodules
     make ${MAKEOPTS} -C ports/webassembly VARIANT=pyscript
+    make ${MAKEOPTS} -C ports/webassembly VARIANT=browser
+    make ${MAKEOPTS} -C ports/webassembly VARIANT=browser NPM_VERSION=0.0.0 npm_pack
 }
 
 function ci_webassembly_run_tests {
     make -C ports/webassembly VARIANT=pyscript test_min
+    make -C ports/webassembly VARIANT=browser test
 }
 
 ########################################################################################
@@ -1004,6 +1238,8 @@ function ci_webassembly_run_tests {
 function ci_windows_setup {
     sudo apt-get update
     sudo apt-get install gcc-mingw-w64 g++-mingw-w64
+    _ci_gcc_plugin_verify i686-w64-mingw32-gcc
+    _ci_gcc_plugin_verify x86_64-w64-mingw32-gcc
 }
 
 function ci_windows_build {

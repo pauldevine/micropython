@@ -274,6 +274,27 @@ static mp_obj_t extra_coverage(void) {
         void *p = gc_alloc(4, 0);
         mp_printf(&mp_plat_print, "%p\n", gc_realloc(p, 0, false));
 
+        // using gc_realloc to resize a block with a finaliser, to test that
+        // the block is relocated and the finaliser bit is copied
+        p = gc_alloc(4, GC_ALLOC_FLAG_HAS_FINALISER);
+        void *q = gc_alloc(4, 0);
+        mp_printf(&mp_plat_print, "p==q:%d p-bits:%x q-bits:%x\n", p == q, gc_meta_bits(p), gc_meta_bits(q));
+        void *p_realloc = gc_realloc(p, 128, true);
+        mp_printf(&mp_plat_print, "p==p_realloc:%d p_realloc-bits:%x\n", p == p_realloc, gc_meta_bits(p_realloc));
+        gc_free(p_realloc);
+        gc_free(q);
+
+        p = gc_alloc(4, GC_ALLOC_FLAG_CONTAINS_NO_GC_POINTERS);
+        q = gc_alloc(4, 0);
+        mp_printf(&mp_plat_print, "p==q:%d p-bits:%x q-bits:%x\n", p == q, gc_meta_bits(p), gc_meta_bits(q));
+        p_realloc = gc_realloc(p, 128, true);
+        mp_printf(&mp_plat_print, "p==p_realloc:%d p_realloc-bits:%x\n", p == p_realloc, gc_meta_bits(p_realloc));
+        gc_buf_contains_ptrs((byte *)p_realloc + 64); // Pointer is not head of allocation
+        mp_printf(&mp_plat_print, "p_realloc-bits:%x\n", gc_meta_bits(p_realloc));
+        gc_buf_contains_ptrs(NULL); // Should be no-op
+        gc_free(p_realloc);
+        gc_free(q);
+
         // calling gc_nbytes with a non-heap pointer
         mp_printf(&mp_plat_print, "%d\n", (int)gc_nbytes(NULL));
 
@@ -331,6 +352,35 @@ static mp_obj_t extra_coverage(void) {
             heap_size += MICROPY_BYTES_PER_GC_BLOCK / 16;
         }
         mp_printf(&mp_plat_print, "pass\n");
+
+        // restore the GC state (the original heap)
+        mp_state_ctx.mem = mp_state_mem_orig;
+    }
+
+    // GC realloc test, to check that growing a block in place into the last block of the heap
+    // leaves gc_last_used_block as a valid (inclusive) block index
+    {
+        mp_printf(&mp_plat_print, "# GC part 3\n");
+
+        // check the GC is unlocked and save its state
+        assert(MP_STATE_THREAD(gc_lock_depth) == 0);
+        mp_state_mem_t mp_state_mem_orig = mp_state_ctx.mem;
+
+        unsigned heap_size = 64 * MICROPY_BYTES_PER_GC_BLOCK;
+        char *heap = calloc(heap_size, 1);
+        gc_init(heap, heap + heap_size);
+        mp_state_mem_area_t *area = &MP_STATE_MEM(area);
+        size_t n_blocks = (area->gc_pool_end - area->gc_pool_start) / MICROPY_BYTES_PER_GC_BLOCK;
+
+        // grow a single block in place, one block at a time, until it fills the heap
+        void *p = gc_alloc(MICROPY_BYTES_PER_GC_BLOCK, 0);
+        size_t n = 1;
+        while (gc_realloc(p, (n + 1) * MICROPY_BYTES_PER_GC_BLOCK, false) != NULL) {
+            ++n;
+        }
+        mp_printf(&mp_plat_print, "%d\n", n == n_blocks);
+        mp_printf(&mp_plat_print, "%d\n", area->gc_last_used_block < n_blocks);
+        free(heap);
 
         // restore the GC state (the original heap)
         mp_state_ctx.mem = mp_state_mem_orig;
@@ -738,19 +788,6 @@ static mp_obj_t extra_coverage(void) {
     // warning
     {
         mp_emitter_warning(MP_PASS_CODE_SIZE, "test");
-    }
-
-    // binary
-    {
-        mp_printf(&mp_plat_print, "# binary\n");
-
-        // call function with float and double typecodes
-        float far[1];
-        double dar[1];
-        mp_binary_set_val_array_from_int('f', far, 0, 123);
-        mp_printf(&mp_plat_print, "%.0f\n", (double)far[0]);
-        mp_binary_set_val_array_from_int('d', dar, 0, 456);
-        mp_printf(&mp_plat_print, "%.0lf\n", dar[0]);
     }
 
     // VM

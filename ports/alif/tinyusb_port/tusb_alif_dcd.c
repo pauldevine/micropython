@@ -67,10 +67,6 @@ static uint8_t _dcd_start_xfer(uint8_t ep, void* buf, uint32_t size, uint8_t typ
 static void _dcd_handle_depevt(uint8_t ep, uint8_t evt, uint8_t sts, uint16_t par);
 static void _dcd_handle_devt(uint8_t evt, uint16_t info);
 
-/// API Extension --------------------------------------------------------------
-
-void dcd_uninit(void);
-
 /// Device Setup ---------------------------------------------------------------
 
 // Initializes the USB peripheral for device mode and enables it.
@@ -256,7 +252,7 @@ void dcd_set_address(uint8_t rhport, uint8_t dev_addr)
     // set and STATUS sent back to the host. Xfer call below is purely for
     // internal TinyUSB state to conclude transaction and issue next SETUP req.
 
-    dcd_edpt_xfer(rhport, tu_edpt_addr(0, TUSB_DIR_IN), NULL, 0);
+    dcd_edpt_xfer(rhport, tu_edpt_addr(0, TUSB_DIR_IN), NULL, 0, false);
 }
 
 // Called to remote wake up host when suspended (e.g hid keyboard)
@@ -367,8 +363,9 @@ void dcd_edpt_close(uint8_t rhport, uint8_t ep_addr) TU_ATTR_WEAK;
 
 // Submit a transfer, When complete dcd_event_xfer_complete() is invoked to
 // notify the stack
-bool dcd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t * buffer, uint16_t total_bytes)
+bool dcd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t * buffer, uint16_t total_bytes, bool is_isr)
 {
+    (void) is_isr;
     // DEPSTRTXFER command
     LOG("%010u >%s %u %x %u", DWT->CYCCNT, __func__, ep_addr, (uint32_t) buffer, total_bytes);
 
@@ -431,7 +428,7 @@ bool dcd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t * buffer, uint16_t t
 
 // Submit a transfer using fifo, When complete dcd_event_xfer_complete() is invoked to notify the stack
 // This API is optional, may be useful for register-based for transferring data.
-bool dcd_edpt_xfer_fifo(uint8_t rhport, uint8_t ep_addr, tu_fifo_t * ff, uint16_t total_bytes) TU_ATTR_WEAK;
+bool dcd_edpt_xfer_fifo(uint8_t rhport, uint8_t ep_addr, tu_fifo_t * ff, uint16_t total_bytes, bool is_isr) TU_ATTR_WEAK;
 
 // Stall endpoint, any queuing transfer should be removed from endpoint
 void dcd_edpt_stall(uint8_t rhport, uint8_t ep_addr)
@@ -462,7 +459,7 @@ void dcd_edpt_clear_stall(uint8_t rhport, uint8_t ep_addr)
     _dcd_cmd_wait(ep, CMDTYP_DEPCSTALL, 0);
 }
 
-void dcd_uninit(void)
+bool dcd_deinit(uint8_t rhport)
 {
     CLKCTL_PER_MST->USB_CTRL2 |= 1 << 8; // set usb phy power-on-reset signal
     enable_usb_phy_isolation(); // enable usb phy isolation
@@ -470,6 +467,7 @@ void dcd_uninit(void)
     disable_usb_periph_clk(); // disable usb peripheral clock
     dcd_int_disable(TUD_OPT_RHPORT);
     NVIC_ClearPendingIRQ(USB_IRQ_IRQn);
+    return true;
 }
 
 void USB_IRQHandler(void)

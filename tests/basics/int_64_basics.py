@@ -1,5 +1,6 @@
 # test support for 64-bit long integers
 # (some ports don't support arbitrary precision but do support these)
+# requires: int-64
 
 # this test is adapted from int_big1.py with numbers kept within 64-bit signed range
 
@@ -145,12 +146,12 @@ if r is not None:
 try:
     print((1 << 48) >> -4)
 except ValueError as e:
-    print(e)
+    print(str(e) or "negative shift count")
 
 try:
     print((1 << 48) << -6)
 except ValueError as e:
-    print(e)
+    print(str(e) or "negative shift count")
 
 # Test that the most extreme 64 bit integer values all parse with int()
 print(int("-9223372036854775807"))

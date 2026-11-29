@@ -52,6 +52,10 @@
 #define MICROPY_HEAP_SIZE (16 * 1024)
 #endif
 
+#if (defined(__thumb2__) || defined(__thumb__))
+#define MICROPY_MAKE_POINTER_CALLABLE(p) ((void *)((mp_uint_t)(p) | 1))
+#endif
+
 // We can't guarantee object layout of nlr code so use long jump by default.
 #define MICROPY_NLR_THUMB_USE_LONG_JUMP (1)
 
@@ -94,8 +98,10 @@
 #define MICROPY_PY_MACHINE_WDT      (1)
 #define MICROPY_PY_MACHINE_WDT_INCLUDEFILE  "ports/zephyr/machine_wdt.c"
 #endif
+#ifdef CONFIG_PWM
 #define MICROPY_PY_MACHINE_PWM      (1)
 #define MICROPY_PY_MACHINE_PWM_INCLUDEFILE "ports/zephyr/machine_pwm.c"
+#endif
 #if defined(CONFIG_NETWORKING) || defined(CONFIG_FILE_SYSTEM)
 #define MICROPY_PY_ERRNO            (1)
 #endif

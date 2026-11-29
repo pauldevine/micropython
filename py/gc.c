@@ -119,6 +119,15 @@
 #define WTB_CLEAR(area, block) do { area->gc_weakref_table_start[(block) / BLOCKS_PER_WTB] &= (~(1 << ((block) & 7))); } while (0)
 #endif
 
+#if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+// STB = scan table byte
+// if set, then the corresponding block may contain GC pointers and is scanned
+#define BLOCKS_PER_STB (8)
+#define STB_GET(area, block) ((area->gc_scan_table_start[(block) / BLOCKS_PER_STB] >> ((block) & 7)) & 1)
+#define STB_SET(area, block) do { area->gc_scan_table_start[(block) / BLOCKS_PER_STB] |= (1 << ((block) & 7)); } while (0)
+#define STB_CLEAR(area, block) do { area->gc_scan_table_start[(block) / BLOCKS_PER_STB] &= (~(1 << ((block) & 7))); } while (0)
+#endif
+
 #if MICROPY_PY_THREAD && !MICROPY_PY_THREAD_GIL
 #define GC_MUTEX_INIT() mp_thread_recursive_mutex_init(&MP_STATE_MEM(gc_mutex))
 #define GC_ENTER() mp_thread_recursive_mutex_lock(&MP_STATE_MEM(gc_mutex), 1)
@@ -144,15 +153,26 @@ static void gc_sweep_free_blocks(void);
 
 // TODO waste less memory; currently requires that all entries in alloc_table have a corresponding block in pool
 static void gc_setup_area(mp_state_mem_area_t *area, void *start, void *end) {
-    // calculate parameters for GC (T=total, A=alloc table, F=finaliser table, P=pool; all in bytes):
-    // T = A + F + W + P
+    // calculate parameters for GC (T=total, A=alloc table, F=finaliser table, W=weakref table, S=scan table, P=pool; all in bytes):
+    // T = A + F + W + S + P
     //     F = A * BLOCKS_PER_ATB / BLOCKS_PER_FTB
     //     W = A * BLOCKS_PER_ATB / BLOCKS_PER_WTB
+    //     S = A * BLOCKS_PER_ATB / BLOCKS_PER_STB
     //     P = A * BLOCKS_PER_ATB * BYTES_PER_BLOCK
-    // => T = A * (1 + BLOCKS_PER_ATB / BLOCKS_PER_FTB + BLOCKS_PER_ATB / BLOCKS_PER_WTB + BLOCKS_PER_ATB * BYTES_PER_BLOCK)
+    // => T = A * (1 + BLOCKS_PER_ATB / BLOCKS_PER_FTB + BLOCKS_PER_ATB / BLOCKS_PER_WTB + BLOCKS_PER_ATB / BLOCKS_PER_STB + BLOCKS_PER_ATB * BYTES_PER_BLOCK)
     size_t total_byte_len = (byte *)end - (byte *)start;
-    #if MICROPY_ENABLE_FINALISER || MICROPY_PY_WEAKREF
-    area->gc_alloc_table_byte_len = (total_byte_len - ALLOC_TABLE_GAP_BYTE)
+    #if MICROPY_ENABLE_FINALISER || MICROPY_PY_WEAKREF || MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+    area->gc_alloc_table_byte_len = (total_byte_len - ALLOC_TABLE_GAP_BYTE
+        #if MICROPY_ENABLE_FINALISER
+        - 1
+        #endif
+        #if MICROPY_PY_WEAKREF
+        - 1
+        #endif
+        #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+        - 1
+        #endif
+        )
         * MP_BITS_PER_BYTE
         / (
             MP_BITS_PER_BYTE
@@ -161,6 +181,9 @@ static void gc_setup_area(mp_state_mem_area_t *area, void *start, void *end) {
             #endif
             #if MICROPY_PY_WEAKREF
             + MP_BITS_PER_BYTE * BLOCKS_PER_ATB / BLOCKS_PER_WTB
+            #endif
+            #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+            + MP_BITS_PER_BYTE * BLOCKS_PER_ATB / BLOCKS_PER_STB
             #endif
             + MP_BITS_PER_BYTE * BLOCKS_PER_ATB * BYTES_PER_BLOCK
             );
@@ -183,6 +206,11 @@ static void gc_setup_area(mp_state_mem_area_t *area, void *start, void *end) {
     area->gc_weakref_table_start = next_table;
     next_table += gc_weakref_table_byte_len;
     #endif
+    #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+    size_t gc_scan_table_byte_len = (area->gc_alloc_table_byte_len * BLOCKS_PER_ATB + BLOCKS_PER_STB - 1) / BLOCKS_PER_STB;
+    area->gc_scan_table_start = next_table;
+    next_table += gc_scan_table_byte_len;
+    #endif
 
     // Allocate the GC pool of heap blocks.
     size_t gc_pool_block_len = area->gc_alloc_table_byte_len * BLOCKS_PER_ATB;
@@ -199,6 +227,9 @@ static void gc_setup_area(mp_state_mem_area_t *area, void *start, void *end) {
         #if MICROPY_PY_WEAKREF
         + gc_weakref_table_byte_len
         #endif
+        #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+        + gc_scan_table_byte_len
+        #endif
         );
 
     area->gc_last_free_atb_index = 0;
@@ -206,6 +237,10 @@ static void gc_setup_area(mp_state_mem_area_t *area, void *start, void *end) {
 
     #if MICROPY_GC_SPLIT_HEAP
     area->next = NULL;
+
+    // Update the global min/max region that covers all heaps
+    MP_STATE_MEM(area_pool_min) = MIN(MP_STATE_MEM(area_pool_min), area->gc_pool_start);
+    MP_STATE_MEM(area_pool_max) = MAX(MP_STATE_MEM(area_pool_max), area->gc_pool_end);
     #endif
 
     DEBUG_printf("GC layout:\n");
@@ -225,6 +260,12 @@ static void gc_setup_area(mp_state_mem_area_t *area, void *start, void *end) {
         gc_weakref_table_byte_len,
         gc_weakref_table_byte_len * BLOCKS_PER_WTB);
     #endif
+    #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+    DEBUG_printf("  scan table at %p, length " UINT_FMT " bytes, "
+        UINT_FMT " blocks\n", area->gc_scan_table_start,
+        gc_scan_table_byte_len,
+        gc_scan_table_byte_len * BLOCKS_PER_STB);
+    #endif
     DEBUG_printf("  pool at %p, length " UINT_FMT " bytes, "
         UINT_FMT " blocks\n", area->gc_pool_start,
         gc_pool_block_len * BYTES_PER_BLOCK, gc_pool_block_len);
@@ -234,6 +275,13 @@ void gc_init(void *start, void *end) {
     // align end pointer on block boundary
     end = (void *)((uintptr_t)end & (~(BYTES_PER_BLOCK - 1)));
     DEBUG_printf("Initializing GC heap: %p..%p = " UINT_FMT " bytes\n", start, end, (byte *)end - (byte *)start);
+
+    #if MICROPY_GC_SPLIT_HEAP
+    // Note: min/max are deliberately swapped here, gc_setup_area() will update them to
+    // the correct values for the min/max of the first actual pool region
+    MP_STATE_MEM(area_pool_min) = end;
+    MP_STATE_MEM(area_pool_max) = start;
+    #endif
 
     gc_setup_area(&MP_STATE_MEM(area), start, end);
 
@@ -281,6 +329,7 @@ void gc_add(void *start, void *end) {
 
 #if MICROPY_GC_SPLIT_HEAP_AUTO
 // Try to automatically add a heap area large enough to fulfill 'failed_alloc'.
+// The caller must hold the GC mutex.
 static bool gc_try_add_heap(size_t failed_alloc) {
     // 'needed' is the size of a heap large enough to hold failed_alloc, with
     // the additional metadata overheads as calculated in gc_setup_area().
@@ -342,6 +391,9 @@ static bool gc_try_add_heap(size_t failed_alloc) {
         #if MICROPY_PY_WEAKREF
         + total_blocks / BLOCKS_PER_WTB
         #endif
+        #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+        + total_blocks / BLOCKS_PER_STB
+        #endif
         + total_blocks * BYTES_PER_BLOCK
         + ALLOC_TABLE_GAP_BYTE
         + sizeof(mp_state_mem_area_t);
@@ -392,12 +444,24 @@ bool gc_is_locked(void) {
 }
 
 #if MICROPY_GC_SPLIT_HEAP
-// Returns the area to which this pointer belongs, or NULL if it isn't
-// allocated on the GC-managed heap.
-static inline mp_state_mem_area_t *gc_get_ptr_area(const void *ptr) {
-    if (((uintptr_t)(ptr) & (BYTES_PER_BLOCK - 1)) != 0) {   // must be aligned on a block
-        return NULL;
+static mp_state_mem_area_t *gc_get_ptr_area(const void *ptr);
+
+// Returns the area to which this arbitrary pointer belongs, or NULL if it isn't
+// allocated on the GC-managed heap. Contains "fast path" inline checks for invalid
+// data which isn't a pointer to the heap. Equivalent of VERIFY_PTR for the non-split-heap case.
+static inline MP_ALWAYSINLINE mp_state_mem_area_t *gc_verify_ptr_get_area(const void *ptr) {
+    // These inline checks are similar to VERIFY_PTR macro, below
+    if ((byte *)ptr < MP_STATE_MEM(area_pool_min) || (byte *)ptr > MP_STATE_MEM(area_pool_max)) {
+        return NULL;  // not in the overall pool region
     }
+    if (((uintptr_t)(ptr) & (BYTES_PER_BLOCK - 1)) != 0) {
+        return NULL;  // not aligned on a block boundary
+    }
+    return gc_get_ptr_area(ptr);
+}
+
+// Returns the area to which a pointer belongs. Assumes pointer is valid to a heap block.
+static mp_state_mem_area_t *gc_get_ptr_area(const void *ptr) {
     for (mp_state_mem_area_t *area = &MP_STATE_MEM(area); area != NULL; area = NEXT_AREA(area)) {
         if (ptr >= (void *)area->gc_pool_start   // must be above start of pool
             && ptr < (void *)area->gc_pool_end) {   // must be below end of pool
@@ -406,7 +470,7 @@ static inline mp_state_mem_area_t *gc_get_ptr_area(const void *ptr) {
     }
     return NULL;
 }
-#endif
+#else
 
 // ptr should be of type void*
 #define VERIFY_PTR(ptr) ( \
@@ -484,7 +548,7 @@ void gc_collect_root(void **ptrs, size_t len) {
         MICROPY_GC_HOOK_LOOP(i);
         void *ptr = gc_get_ptr(ptrs, i);
         #if MICROPY_GC_SPLIT_HEAP
-        mp_state_mem_area_t *area = gc_get_ptr_area(ptr);
+        mp_state_mem_area_t *area = gc_verify_ptr_get_area(ptr);
         if (!area) {
             continue;
         }
@@ -534,7 +598,12 @@ static void gc_mark_subtree(size_t block)
         #endif
 
         // work out number of consecutive blocks in the chain starting with this one
+        // a block with no GC pointers has no children: leaving n_blocks at 0
+        // skips both the chain walk here and the scan loop below
         size_t n_blocks = 0;
+        #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+        if (STB_GET(area, block))
+        #endif
         do {
             n_blocks += 1;
         } while (ATB_GET_KIND(area, block + n_blocks) == AT_TAIL);
@@ -550,7 +619,7 @@ static void gc_mark_subtree(size_t block)
             // If this is a heap pointer that hasn't been marked, mark it and push
             // it's children to the stack.
             #if MICROPY_GC_SPLIT_HEAP
-            mp_state_mem_area_t *ptr_area = gc_get_ptr_area(ptr);
+            mp_state_mem_area_t *ptr_area = gc_verify_ptr_get_area(ptr);
             if (!ptr_area) {
                 // Not a heap-allocated pointer (might even be random data).
                 continue;
@@ -650,16 +719,14 @@ static void gc_deal_with_stack_overflow(void) {
 
 // Run finalisers for all to-be-freed blocks
 static void gc_sweep_run_finalisers(void) {
-    #if MICROPY_ENABLE_FINALISER || MICROPY_PY_WEAKREF
-    #if MICROPY_ENABLE_FINALISER && MICROPY_PY_WEAKREF
-    MP_STATIC_ASSERT(BLOCKS_PER_FTB == BLOCKS_PER_WTB);
-    #endif
+    // All finalisers run before any weakref is cleared, because a dying
+    // weakref.ref's finaliser looks up its referent to unlink itself.
+    #if MICROPY_ENABLE_FINALISER
     for (const mp_state_mem_area_t *area = &MP_STATE_MEM(area); area != NULL; area = NEXT_AREA(area)) {
-        assert(area->gc_last_used_block <= area->gc_alloc_table_byte_len * BLOCKS_PER_ATB);
+        assert(area->gc_last_used_block < area->gc_alloc_table_byte_len * BLOCKS_PER_ATB);
         // Small speed optimisation: skip over empty FTB blocks
         size_t ftb_end = area->gc_last_used_block / BLOCKS_PER_FTB; // index is inclusive
         for (size_t ftb_idx = 0; ftb_idx <= ftb_end; ftb_idx++) {
-            #if MICROPY_ENABLE_FINALISER
             byte ftb = area->gc_finaliser_table_start[ftb_idx];
             size_t block = ftb_idx * BLOCKS_PER_FTB;
             while (ftb) {
@@ -689,10 +756,15 @@ static void gc_sweep_run_finalisers(void) {
                 ftb >>= 1;
                 block++;
             }
-            #endif
-            #if MICROPY_PY_WEAKREF
-            byte wtb = area->gc_weakref_table_start[ftb_idx];
-            block = ftb_idx * BLOCKS_PER_WTB;
+        }
+    }
+    #endif
+    #if MICROPY_PY_WEAKREF
+    for (const mp_state_mem_area_t *area = &MP_STATE_MEM(area); area != NULL; area = NEXT_AREA(area)) {
+        size_t wtb_end = area->gc_last_used_block / BLOCKS_PER_WTB; // index is inclusive
+        for (size_t wtb_idx = 0; wtb_idx <= wtb_end; wtb_idx++) {
+            byte wtb = area->gc_weakref_table_start[wtb_idx];
+            size_t block = wtb_idx * BLOCKS_PER_WTB;
             while (wtb) {
                 MICROPY_GC_HOOK_LOOP(block);
                 if (wtb & 1) { // WTB_GET(area, block) shortcut
@@ -705,10 +777,9 @@ static void gc_sweep_run_finalisers(void) {
                 wtb >>= 1;
                 block++;
             }
-            #endif
         }
     }
-    #endif // MICROPY_ENABLE_FINALISER || MICROPY_PY_WEAKREF
+    #endif
 }
 
 #if MP_DBG_SWEEP
@@ -779,7 +850,7 @@ static void gc_sweep_free_blocks(void) {
 
     for (mp_state_mem_area_t *area = &MP_STATE_MEM(area); area != NULL; area = NEXT_AREA(area)) {
         size_t last_used_block = 0;
-        assert(area->gc_last_used_block <= area->gc_alloc_table_byte_len * BLOCKS_PER_ATB);
+        assert(area->gc_last_used_block < area->gc_alloc_table_byte_len * BLOCKS_PER_ATB);
 
         #if MP_DBG_SWEEP
         if (gc_dbg_watch_block) {
@@ -983,8 +1054,41 @@ void gc_weakref_mark(void *ptr) {
 }
 #endif
 
+void gc_buf_contains_ptrs(const void *ptr) {
+    #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+    GC_ENTER();
+
+    mp_state_mem_area_t *area;
+    #if MICROPY_GC_SPLIT_HEAP
+    area = gc_get_ptr_area(ptr);
+    #else
+    if (ptr >= (void *)MP_STATE_MEM(area).gc_pool_start && ptr < (void *)MP_STATE_MEM(area).gc_pool_end) {
+        area = &MP_STATE_MEM(area);
+    } else {
+        area = NULL;
+    }
+    #endif
+
+    if (area) {
+        size_t block = BLOCK_FROM_PTR(area, ptr);
+        if (ATB_GET_KIND(area, block) != AT_FREE) {
+            while (ATB_GET_KIND(area, block) == AT_TAIL) {
+                block -= 1;
+            }
+            STB_SET(area, block);
+        }
+    }
+
+    GC_EXIT();
+    #else
+    (void)ptr;
+    #endif
+}
+
 void *gc_alloc(size_t n_bytes, unsigned int alloc_flags) {
     bool has_finaliser = alloc_flags & GC_ALLOC_FLAG_HAS_FINALISER;
+    // an object with a finaliser starts with a type pointer, so is never pointer-free
+    assert(!((alloc_flags & GC_ALLOC_FLAG_CONTAINS_NO_GC_POINTERS) && has_finaliser));
     size_t n_blocks = ((n_bytes + BYTES_PER_BLOCK - 1) & (~(BYTES_PER_BLOCK - 1))) / BYTES_PER_BLOCK;
     DEBUG_printf("gc_alloc(" UINT_FMT " bytes -> " UINT_FMT " blocks)\n", n_bytes, n_blocks);
 
@@ -1046,20 +1150,21 @@ void *gc_alloc(size_t n_bytes, unsigned int alloc_flags) {
             // space is freed.
             #if MICROPY_GC_SPLIT_HEAP
             if (n_blocks == 1) {
-                area->gc_last_free_atb_index = (i + 1) / BLOCKS_PER_ATB; // or (size_t)-1
+                // Here i is an ATB byte index, so point past the end of the table.
+                area->gc_last_free_atb_index = area->gc_alloc_table_byte_len;
             }
             #endif
         }
 
-        GC_EXIT();
         // nothing found!
+        #if MICROPY_GC_SPLIT_HEAP_AUTO
+        if (collected && !added && gc_try_add_heap(n_bytes)) {
+            added = true;
+            continue;
+        }
+        #endif
+        GC_EXIT();
         if (collected) {
-            #if MICROPY_GC_SPLIT_HEAP_AUTO
-            if (!added && gc_try_add_heap(n_bytes)) {
-                added = true;
-                continue;
-            }
-            #endif
             return NULL;
         }
         DEBUG_printf("gc_alloc(" UINT_FMT "): no free mem, triggering GC\n", n_bytes);
@@ -1091,6 +1196,15 @@ found:
     // mark first block as used head
     ATB_FREE_TO_HEAD(area, start_block);
 
+    #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+    // unlike FTB/WTB there is no sweep-time clear, so write the bit on every alloc
+    if (alloc_flags & GC_ALLOC_FLAG_CONTAINS_NO_GC_POINTERS) {
+        STB_CLEAR(area, start_block);
+    } else {
+        STB_SET(area, start_block);
+    }
+    #endif
+
     // mark rest of blocks as used tail
     // TODO for a run of many blocks can make this more efficient
     for (size_t bl = start_block + 1; bl <= end_block; bl++) {
@@ -1106,6 +1220,17 @@ found:
     MP_STATE_MEM(gc_alloc_amount) += n_blocks;
     #endif
 
+    #if MICROPY_ENABLE_FINALISER
+    if (has_finaliser) {
+        // clear type pointer in case it is never set
+        ((mp_obj_base_t *)ret_ptr)->type = NULL;
+        // set mp_obj flag only if it has a finaliser
+        FTB_SET(area, start_block);
+    }
+    #else
+    (void)has_finaliser;
+    #endif
+
     GC_EXIT();
 
     #if MICROPY_GC_CONSERVATIVE_CLEAR
@@ -1118,19 +1243,6 @@ found:
     // doesn't actually use the entire block.  As such they will continue
     // to point to the heap and may prevent other blocks from being reclaimed.
     memset((byte *)ret_ptr + n_bytes, 0, (end_block - start_block + 1) * BYTES_PER_BLOCK - n_bytes);
-    #endif
-
-    #if MICROPY_ENABLE_FINALISER
-    if (has_finaliser) {
-        // clear type pointer in case it is never set
-        ((mp_obj_base_t *)ret_ptr)->type = NULL;
-        // set mp_obj flag only if it has a finaliser
-        GC_ENTER();
-        FTB_SET(area, start_block);
-        GC_EXIT();
-    }
-    #else
-    (void)has_finaliser;
     #endif
 
     #if EXTENSIVE_HEAP_PROFILING
@@ -1219,6 +1331,35 @@ void gc_free(void *ptr) {
     #endif
 }
 
+// Get the ATB, FTB, WTB and STB bits corresponding to the GC pointer.
+// `ptr` must be a valid GC block.
+uint32_t gc_meta_bits(void *ptr) {
+    // Get the GC area and block number of the pointer.
+    mp_state_mem_area_t *area;
+    #if MICROPY_GC_SPLIT_HEAP
+    area = gc_get_ptr_area(ptr);
+    assert(area);
+    #else
+    assert(VERIFY_PTR(ptr));
+    area = &MP_STATE_MEM(area);
+    #endif
+    size_t block = BLOCK_FROM_PTR(area, ptr);
+
+    // Get the GC bits associated with the pointer.
+    uint32_t bits = ATB_GET_KIND(area, block);
+    #if MICROPY_ENABLE_FINALISER
+    bits |= FTB_GET(area, block) << 2;
+    #endif
+    #if MICROPY_PY_WEAKREF
+    bits |= WTB_GET(area, block) << 3;
+    #endif
+    #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+    bits |= STB_GET(area, block) << 4;
+    #endif
+
+    return bits;
+}
+
 size_t gc_nbytes(const void *ptr) {
     GC_ENTER();
 
@@ -1254,7 +1395,7 @@ size_t gc_nbytes(const void *ptr) {
 void *gc_realloc(void *ptr_in, size_t n_bytes, bool allow_move) {
     // check for pure allocation
     if (ptr_in == NULL) {
-        return gc_alloc(n_bytes, false);
+        return gc_alloc(n_bytes, 0);
     }
 
     // check for pure free
@@ -1283,7 +1424,7 @@ void *gc_realloc(void *ptr_in, size_t n_bytes, bool allow_move) {
     size_t block = BLOCK_FROM_PTR(area, ptr);
     assert(ATB_GET_KIND(area, block) == AT_HEAD);
 
-    // compute number of new blocks that are requested
+    // compute the total number of blocks needed for n_bytes
     size_t new_blocks = (n_bytes + BYTES_PER_BLOCK - 1) / BYTES_PER_BLOCK;
 
     // Get the total number of consecutive blocks that are already allocated to
@@ -1348,9 +1489,11 @@ void *gc_realloc(void *ptr_in, size_t n_bytes, bool allow_move) {
 
     // check if we can expand in place
     if (new_blocks <= n_blocks + n_free) {
+        // last block of the expanded memory, inclusive
+        size_t end_block = block + new_blocks - 1;
+
         // mark few more blocks as used tail
-        size_t end_block = block + new_blocks;
-        for (size_t bl = block + n_blocks; bl < end_block; bl++) {
+        for (size_t bl = block + n_blocks; bl <= end_block; bl++) {
             assert(ATB_GET_KIND(area, bl) == AT_FREE);
             ATB_FREE_TO_TAIL(area, bl);
         }
@@ -1374,10 +1517,19 @@ void *gc_realloc(void *ptr_in, size_t n_bytes, bool allow_move) {
         return ptr_in;
     }
 
+    unsigned int alloc_flags = 0;
+
     #if MICROPY_ENABLE_FINALISER
-    bool ftb_state = FTB_GET(area, block);
-    #else
-    bool ftb_state = false;
+    if (FTB_GET(area, block)) {
+        alloc_flags |= GC_ALLOC_FLAG_HAS_FINALISER;
+    }
+    #endif
+
+    #if MICROPY_GC_ENABLE_CONTAINS_NO_GC_POINTERS
+    // the bit is clear for pointer-free blocks, so preserve the tag across the move
+    if (!STB_GET(area, block)) {
+        alloc_flags |= GC_ALLOC_FLAG_CONTAINS_NO_GC_POINTERS;
+    }
     #endif
 
     GC_EXIT();
@@ -1388,7 +1540,7 @@ void *gc_realloc(void *ptr_in, size_t n_bytes, bool allow_move) {
     }
 
     // can't resize inplace; try to find a new contiguous chain
-    void *ptr_out = gc_alloc(n_bytes, ftb_state);
+    void *ptr_out = gc_alloc(n_bytes, alloc_flags);
 
     // check that the alloc succeeded
     if (ptr_out == NULL) {

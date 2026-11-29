@@ -57,6 +57,9 @@
 #include "systick.h"
 #include "extmod/modmachine.h"
 #include "extmod/modnetwork.h"
+#if MICROPY_PY_NETWORK_HALOW
+#include "extmod/network_halow.h"
+#endif
 #include "extmod/vfs.h"
 
 extern uint8_t _sstack, _estack, _gc_heap_start, _gc_heap_end;
@@ -72,6 +75,7 @@ int main(void) {
     board_init();
     ticks_init();
     pendsv_init();
+    machine_init();
 
     #if MICROPY_HW_ENABLE_PSRAM
     size_t psram_size = configure_external_ram();
@@ -196,6 +200,9 @@ int main(void) {
         #if MICROPY_PY_NETWORK
         mod_network_deinit();
         #endif
+        #if MICROPY_PY_NETWORK_HALOW
+        network_halow_deinit_all();
+        #endif
         #if MICROPY_PY_MACHINE_UART
         machine_uart_deinit_all();
         #endif
@@ -206,6 +213,7 @@ int main(void) {
         #if MICROPY_PY_MACHINE_QECNT
         machine_encoder_deinit_all();
         #endif
+        machine_set_soft_reset();
         gc_sweep_all();
         mp_deinit();
     }

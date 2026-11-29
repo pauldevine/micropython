@@ -3,6 +3,7 @@
 
 #define MICROPY_GC_STACK_ENTRY_TYPE             uint32_t
 #define MICROPY_ALLOC_GC_STACK_SIZE             (128)
+#define MICROPY_GC_SPLIT_HEAP                   (1)
 #define MICROPY_FATFS_EXFAT                     (1)
 
 #define MICROPY_HW_ENABLE_INTERNAL_FLASH_STORAGE (0)
@@ -23,6 +24,9 @@
 #define MICROPY_HW_CLK_PLLP1                    (1)
 #define MICROPY_HW_CLK_PLLP2                    (1)
 #define MICROPY_HW_CLK_PLLFRAC                  (0)
+
+// Pin that selects the VDDCORE SMPS's overdrive voltage, needed for 800MHz.
+#define MICROPY_HW_VDDCORE_OVERDRIVE_PIN        (pin_B12)
 
 // The LSE is a 32kHz crystal.
 #define MICROPY_HW_RTC_USE_LSE                  (1)

@@ -111,6 +111,7 @@ SRC_O += \
 
 SRC_C = \
 	alif_flash.c \
+	cgu_ext.c \
 	cyw43_port_spi.c \
 	fatfs_port.c \
 	lptimer_ext.c \
@@ -156,6 +157,7 @@ endif
 SHARED_SRC_C += $(addprefix shared/,\
 	libc/string0.c \
 	netutils/dhcpserver.c \
+	netutils/get_mac_ascii.c \
 	netutils/trace.c \
 	readline/readline.c \
 	runtime/gchelper_native.c \
@@ -182,6 +184,18 @@ DRIVERS_SRC_C += $(addprefix drivers/,\
 TINYUSB_SRC_C := $(sort $(addprefix lib/tinyusb/, $(TINYUSB_SRC_C)))
 TINYUSB_SRC_C += tinyusb_port/tusb_alif_dcd.c
 
+# HaLow driver linkage (prebuilt morselib, transceiver firmware blobs), included
+# only by the core that has HaLow as it fetches the driver's nested submodule,
+# and the cores build in parallel.  Absent until the submodule is fetched,
+# which "make submodules" must still parse past.
+ifeq ($(MICROPY_PY_NETWORK_HALOW_MORSE_MICRO),1)
+-include $(TOP)/lib/mm-halow-driver/mm_halow.mk
+CFLAGS += $(MM_HALOW_CFLAGS)
+LIBS += $(MM_HALOW_LIBS)
+OBJ += $(MM_HALOW_OBJ)
+SRC_THIRDPARTY_C += $(MM_HALOW_SRC_C)
+endif
+
 ALIF_SRC_C += $(addprefix $(ALIF_DFP_REL_TOP)/,\
 	Device/common/source/clk.c \
 	Device/common/source/mpu_M55.c \
@@ -192,6 +206,7 @@ ALIF_SRC_C += $(addprefix $(ALIF_DFP_REL_TOP)/,\
 	Device/common/source/pm.c \
 	Device/core/$(MCU_CORE)/source/startup_$(MCU_CORE).c \
 	drivers/source/adc.c \
+	drivers/source/canfd.c \
 	drivers/source/i2c.c \
 	drivers/source/mhu_driver.c \
 	drivers/source/mhu_receiver.c \
@@ -257,7 +272,7 @@ $(BUILD):
 
 $(BUILD)/ensemble.ld: $(LD_FILE)
 	$(ECHO) "Preprocess linker script $@"
-	$(Q)$(CPP) -P -E $(CFLAGS) $^ > $@
+	$(Q)$(CPP) -P -E $(filter-out -fplugin=%,$(CFLAGS)) $^ > $@
 
 $(BUILD)/firmware.elf: $(OBJ) $(BUILD)/ensemble.ld
 	$(ECHO) "Link $@"

@@ -29,32 +29,53 @@ Use the :mod:`time <time>` module::
     start = time.ticks_ms()     # get millisecond counter
     delta = time.ticks_diff(time.ticks_ms(), start) # compute time difference
 
-Pins and GPIO
--------------
+GPIO
+----
 
-Use the :ref:`machine.Pin <machine.Pin>` class::
+If your board supports Related Pins, use the :ref:`machine.Pin <machine.Pin>` class like so::
 
     from machine import Pin
 
-    pin = Pin(("gpiob", 21), Pin.IN)    # create input pin on GPIO port B
-    print(pin)                          # print pin port and number
+    pin = Pin(21, Pin.IN)    # create input pin for pin ID 21 if related pins are integers
+    pin = Pin("B21", Pin.IN) # create input pin for pin "B21" if related pins are strings-generated or arbitrary
+    print(pin)               # print pin port and number the relation pointed to
 
-    pin.init(Pin.OUT, Pin.PULL_UP, value=1)     # reinitialize pin
+Or, using the :ref:`machine.Pin <machine.Pin>` class like such is supported on all boards::
 
-    pin.value(1)                        # set pin to high
-    pin.value(0)                        # set pin to low
+    from machine import Pin
 
-    pin.on()                            # set pin to high
-    pin.off()                           # set pin to low
+    pin = Pin(("gpiob", 21), Pin.IN) # create input pin 21 from the GPIO port labeled "gpiob"
+    print(pin)                       # print pin port and number
 
-    pin = Pin(("gpiob", 21), Pin.IN)              # create input pin on GPIO port B
+And for both formats::
 
-    pin = Pin(("gpiob", 21), Pin.OUT, value=1)    # set pin high on creation
+    pin.init(Pin.OUT, Pin.PULL_UP, value=1) # reinitialize pin
 
-    pin = Pin(("gpiob", 21), Pin.IN, Pin.PULL_UP) # enable internal pull-up resistor
+    pin.value(1) # set pin to high
+    pin.value(0) # set pin to low
 
-    switch = Pin(("gpioc", 6), Pin.IN)            # create input pin for a switch
-    switch.irq(lambda t: print("SW2 changed"))    # enable an interrupt when switch state is changed
+    pin.on()     # set pin to high
+    pin.off()    # set pin to low
+
+    pin = Pin(("gpiob", 21), Pin.OUT, value=1) # set pin high on creation
+
+    pin = Pin(21, Pin.IN, Pin.PULL_UP)         # enable internal pull-up resistor
+
+    switch = Pin(("gpioc", 6), Pin.IN)         # create input pin for a switch
+    switch.irq(lambda t: print("SW2 changed")) # enable an interrupt when switch state is changed
+
+PinCtrl
+-------
+
+Use the :ref:`zephyr.PinCtrl <zephyr.PinCtrl>` class to configure pin roles::
+
+    from machine import UART
+    from zephyr import PinCtrl
+
+    rx = PinCtrl("GPIO0_UART1_RX", schmitt=True)
+    tx = PinCtrl(PinCtrl.MUXES.GPIO1_UART1_TX, schmitt=True)
+
+    ser = UART("uart1", rx=rx, tx=tx)
 
 PWM
 ---
@@ -220,3 +241,45 @@ The attribute IDs that are used as arguments to the :meth:`zsensor.Sensor.attr_s
 :meth:`zsensor.Sensor.attr_get_float`, :meth:`zsensor.Sensor.attr_get_int`,
 :meth:`zsensor.Sensor.attr_get_millis`, and :meth:`zsensor.Sensor.attr_get_micros`
 methods are constants in the :mod:`zsensor` module named ``ATTR_*``.
+
+Display
+-------
+
+Use the :ref:`zephyr.Display <zephyr.Display>` class to control displays provided by Zephyr::
+
+    import zephyr, framebuf
+
+    # Create Display instance from Node identifier
+    display = zephyr.Display("ssd1306@3c")
+
+    # Create a FrameBuffer of the correct format for the display
+    fb = framebuf.FrameBuffer(bytearray(int(64*128/8)), 128, 64, framebuf.MVLSB)
+
+    # Disable blanking
+    display.blanking(False)
+
+    # Write text to framebuf
+    fb.text('Hello World', 0, 0, 1)
+
+    # Write framebuf buffer to Display
+    display.write(fb)
+
+Or::
+
+    # framebuf module must be available for as_framebuf to generate the augmented FrameBuffer class
+    import zephyr, framebuf
+
+    # Create Display instance for the first display configured
+    display = zephyr.Display(0)
+
+    # Disable blanking
+    display.blanking(False)
+
+    # Get a FrameBuffer for the Display as currently configured
+    fb = display.as_framebuf()
+
+    # Write text to framebuf
+    fb.text('Hello World', 0, 0, 1)
+
+    # Write framebuf buffer to Display
+    fb.show()

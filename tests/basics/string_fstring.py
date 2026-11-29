@@ -1,3 +1,5 @@
+# requires: fstring
+
 def f():
     return 4
 def g(_):
@@ -83,12 +85,5 @@ print(rf"\r\a\w {'f'} \s\t\r\i\n\g")
 print(fr"\r{x}")
 
 # Format specifiers with nested replacement fields
-space = 5
-prec = 2
-print(f"{3.14:{space}.{prec}}")
-
-space_prec = "5.2"
-print(f"{3.14:{space_prec}}")
-
 radix = "x"
 print(f"{314:{radix}}")

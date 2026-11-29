@@ -49,13 +49,13 @@ jobs:
     - name: Install Python 3.11
       # As of 20260112 the default Python version in Windows image is 3.12, which breaks settrace tests
       # Use 3.11 for now
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
         python-version: '3.11'
     - uses: microsoft/setup-msbuild@v3
       with:
         vs-version: ${{ matrix.vs_version }}
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Build mpy-cross.exe
       run: msbuild mpy-cross\mpy-cross.vcxproj -maxcpucount -property:Configuration=${{ matrix.configuration }} -property:Platform=${{ matrix.platform }} -property:PlatformToolset=${{ matrix.platform_toolset }}
     - name: Update submodules
@@ -97,8 +97,10 @@ jobs:
         include:
           - sys: mingw32
             env: i686
+            plugin:  ""
           - sys: mingw64
             env: x86_64
+            plugin: "mingw-w64-x86_64-gcc-plugin"
     runs-on: windows-latest
     env:
       CHERE_INVOKING: enabled_from_arguments
@@ -106,7 +108,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-    - uses: actions/setup-python@v6
+    - uses: actions/setup-python@v7
       # note: can go back to installing mingw-w64-${{ matrix.env }}-python after
       # MSYS2 updates to Python >3.12 (due to settrace compatibility issue)
       with:
@@ -118,11 +120,12 @@ jobs:
         install: >-
           make
           mingw-w64-${{ matrix.env }}-gcc
+          ${{ matrix.plugin }}
           pkg-config
           git
           diffutils
         path-type: inherit  # Remove when setup-python is removed
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Build mpy-cross.exe
       run: make -C mpy-cross -j2
     - name: Update submodules
@@ -140,7 +143,7 @@ jobs:
   cross-build-on-linux:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Install packages
       run: tools/ci.sh windows_setup
     - name: Build

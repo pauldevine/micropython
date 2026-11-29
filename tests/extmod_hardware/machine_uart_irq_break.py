@@ -2,6 +2,8 @@
 #
 # IMPORTANT: This test requires hardware connections: the UART TX and RX
 # pins must be wired together.
+#
+# requires: target-wiring
 
 try:
     from machine import UART
@@ -31,7 +33,7 @@ for bits_per_s in (2400, 9600, 57600):
         time.sleep_ms(10)
         uart.sendbreak()
         time.sleep_ms(10)
-        if "esp32" in sys.platform:
-            # On esp32 a read is needed to read in the break byte.
+        if sys.platform in ("esp32", "psoc-edge"):
+            # On these platforms a read is needed to read in the break byte.
             uart.read()
     print("done")

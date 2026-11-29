@@ -32,11 +32,19 @@ abc
 <9223372036854775807>
 # GC
 0
+p==q:0 p-bits:15 q-bits:11
+p==p_realloc:0 p_realloc-bits:15
+p==q:0 p-bits:1 q-bits:11
+p==p_realloc:0 p_realloc-bits:1
+p_realloc-bits:11
 0
 1
 1
 # GC part 2
 pass
+# GC part 3
+1
+1
 # tracked allocation
 m_tracked_head = 0
 0 1
@@ -144,9 +152,6 @@ TypeError: can't convert NoneType to int
 TypeError: can't convert NoneType to int
 ValueError: \$
 Warning: test
-# binary
-123
-456
 # VM
 2 1
 # scheduler
@@ -267,6 +272,13 @@ b'\x00\xff'
 frzmpy4 1
 frzmpy4 2
 NULL
+# frz_posonly
+(1, 2)
+TypeError
+TypeError
+(1, 2)
+TypeError
+TypeError
 interned
 a long string that is not interned
 a string that has unicode αβγ chars
