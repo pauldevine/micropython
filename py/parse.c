@@ -255,6 +255,17 @@ static const uint16_t *get_rule_arg(uint8_t r_id) {
 static void *parser_alloc(parser_t *parser, size_t num_bytes) {
     // use a custom memory allocator to store parse nodes sequentially in large chunks
 
+    // mp_parse_node_t stores a parse-node struct's kind in the low 2 bits of
+    // its pointer, so every struct must be aligned to at least 4 bytes (see
+    // MP_PARSE_NODE_IS_STRUCT, which tests (pn & 3) == 0).  On targets where
+    // sizeof(size_t) < sizeof(void *) the chunk header is not a multiple of 4
+    // (16-bit DOS: 2-byte size_t + 4-byte far pointer = 6 bytes), which would
+    // otherwise place chunk->data — and hence every node — at offset 2 mod 4,
+    // misclassifying every struct node as a leaf.  Round each request up to a
+    // 4-byte multiple (node requests already are) and align the first
+    // allocation within a fresh chunk; subsequent ones stay aligned.
+    num_bytes = (num_bytes + 3) & ~(size_t)3;
+
     mp_parse_chunk_t *chunk = parser->cur_chunk;
 
     if (chunk != NULL && chunk->union_.used + num_bytes > chunk->alloc) {
@@ -279,12 +290,17 @@ static void *parser_alloc(parser_t *parser, size_t num_bytes) {
     if (chunk == NULL) {
         // no previous chunk, allocate a new chunk
         size_t alloc = MICROPY_ALLOC_PARSE_CHUNK_INIT;
-        if (alloc < num_bytes) {
-            alloc = num_bytes;
+        if (alloc < num_bytes + 3) {
+            // +3 reserves room for the data-alignment pad below
+            alloc = num_bytes + 3;
         }
         chunk = (mp_parse_chunk_t *)m_new(byte, sizeof(mp_parse_chunk_t) + alloc);
         chunk->alloc = alloc;
-        chunk->union_.used = 0;
+        // align chunk->data up to a 4-byte boundary (see header comment); the
+        // chunk base from m_new is already GC-block aligned, so only the
+        // header offset can misalign it
+        size_t a = (size_t)((uintptr_t)chunk->data & 3);
+        chunk->union_.used = (a != 0) ? (4 - a) : 0;
         parser->cur_chunk = chunk;
     }
 

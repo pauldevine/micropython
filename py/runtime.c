@@ -233,6 +233,22 @@ mp_obj_t MICROPY_WRAP_MP_LOAD_NAME(mp_load_name)(qstr qst) {
     return mp_load_global(qst);
 }
 
+#if MP_DBG_GLOBALS
+void mp_hal_stdout_tx_strn(const char *str, size_t len);   // §4p probe (serial)
+static const char dbgp_hex[] = "0123456789ABCDEF";
+static void dbgp_s(const char *s) {
+    size_t n = 0;
+    while (s[n] != 0) { n++; }
+    mp_hal_stdout_tx_strn(s, n);
+}
+static void dbgp_x(unsigned long v, int nd) {
+    char t[8];
+    int i;
+    for (i = nd - 1; i >= 0; i--) { t[i] = dbgp_hex[(int)(v & 0xF)]; v >>= 4; }
+    mp_hal_stdout_tx_strn(t, (size_t)nd);
+}
+#endif
+
 mp_obj_t MICROPY_WRAP_MP_LOAD_GLOBAL(mp_load_global)(qstr qst) {
     // logic: search globals, builtins
     DEBUG_OP_printf("load global %s\n", qstr_str(qst));
@@ -249,6 +265,26 @@ mp_obj_t MICROPY_WRAP_MP_LOAD_GLOBAL(mp_load_global)(qstr qst) {
         #endif
         elem = mp_map_lookup((mp_map_t *)&mp_module_builtins_globals.map, MP_OBJ_NEW_QSTR(qst), MP_MAP_LOOKUP);
         if (elem == NULL) {
+            #if MP_DBG_GLOBALS
+            {
+                // §4p: the globals TABLE is intact (verified); the lookup misses
+                // because qstr_hash(qst) % alloc lands on an empty slot, i.e.
+                // the recompute-hash path read corrupted qstr-pool data for qst.
+                // Dump qstr_hash + the string ptr/len/bytes to pinpoint which
+                // field of the heap qstr-pool chunk was clobbered.
+                const char *qs = qstr_str(qst);
+                unsigned long ql = (unsigned long)qstr_len(qst);
+                int k;
+                dbgp_s("NFq="); dbgp_x((unsigned long)(unsigned)qst, 4);
+                dbgp_s(" qp="); dbgp_x((unsigned long)(uintptr_t)qs, 8);
+                dbgp_s(" gp="); dbgp_x((unsigned long)(uintptr_t)mp_state_ctx.mem.area.gc_pool_start, 8);
+                dbgp_s(" ge="); dbgp_x((unsigned long)(uintptr_t)mp_state_ctx.mem.area.gc_pool_end, 8);
+                dbgp_s(" ql="); dbgp_x(ql, 4);
+                dbgp_s(" qs=");
+                for (k = 0; k < 6; k++) { dbgp_x((unsigned long)(unsigned char)qs[k], 2); }
+                dbgp_s("\n");
+            }
+            #endif
             #if MICROPY_ERROR_REPORTING <= MICROPY_ERROR_REPORTING_TERSE
             mp_raise_msg(&mp_type_NameError, MP_ERROR_TEXT("name not defined"));
             #else
