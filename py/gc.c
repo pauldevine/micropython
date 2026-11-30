@@ -479,6 +479,8 @@ static mp_state_mem_area_t *gc_get_ptr_area(const void *ptr) {
     && ptr < (void *)MP_STATE_MEM(area).gc_pool_end         /* must be below end of pool */ \
     )
 
+#endif
+
 #if MP_DBG_SWEEP
 // Watched qstr name (default the §4p "churn"); override with
 // -DMP_DBG_SWEEP_WATCH='"name"' to follow a different runtime-interned qstr.
