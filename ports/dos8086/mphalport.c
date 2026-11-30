@@ -16,7 +16,7 @@
 void mp_hal_stdout_tx_strn(const char *str, size_t len) {
     (void)str;
     (void)len;
-#if DOS_FAR_DATA
+    #if DOS_FAR_DATA
     // Far-data models (compact/large/huge): `str` is a 4-byte far pointer
     // (off at [bp+6], seg at [bp+8]); `len` (a 2-byte size_t) follows at
     // [bp+10].  The buffer lives OUTSIDE DGROUP, so point DS:DX at it for
@@ -36,8 +36,8 @@ void mp_hal_stdout_tx_strn(const char *str, size_t len) {
         "pop cx\n\t"
         "pop bx\n\t"
         "pop ds"
-    );
-#else
+        );
+    #else
     // Medium model (near data): `str` is a 2-byte near (DS-relative) ptr at
     // [bp+6], `len` at [bp+8].
     __asm__ volatile (
@@ -52,8 +52,8 @@ void mp_hal_stdout_tx_strn(const char *str, size_t len) {
         "pop dx\n\t"
         "pop cx\n\t"
         "pop bx"
-    );
-#endif
+        );
+    #endif
 }
 
 // Cooked path translates bare '\n' to '\r\n' for DOS; the milestone output is
@@ -84,7 +84,7 @@ void mp_hal_stdout_tx_str(const char *str) {
 // read error we store 0x1A (Ctrl-Z / DOS EOF) so the caller can detect it.
 void mp_dos_getchar(char *out) {
     (void)out;
-#if DOS_FAR_DATA
+    #if DOS_FAR_DATA
     // out = far ptr: off [bp+6], seg [bp+8].
     __asm__ volatile (
         "push ds\n\t"
@@ -108,8 +108,8 @@ void mp_dos_getchar(char *out) {
         "pop cx\n\t"
         "pop bx\n\t"
         "pop ds"
-    );
-#else
+        );
+    #else
     // Medium (near data): out at [bp+6], DS = DGROUP throughout.
     __asm__ volatile (
         "push bx\n\t"
@@ -130,8 +130,8 @@ void mp_dos_getchar(char *out) {
         "pop dx\n\t"
         "pop cx\n\t"
         "pop bx"
-    );
-#endif
+        );
+    #endif
 }
 
 // Read ONE raw key from the console via INT 21h AH=07h (Direct Console Input
@@ -144,7 +144,7 @@ void mp_dos_getchar(char *out) {
 // mp_dos_getchar (minic surfaces neither the asm result nor its clobbers).
 void mp_dos_getch_raw(int *out) {
     (void)out;
-#if DOS_FAR_DATA
+    #if DOS_FAR_DATA
     // out = far ptr: off [bp+6], seg [bp+8].
     __asm__ volatile (
         "push ds\n\t"
@@ -169,8 +169,8 @@ void mp_dos_getch_raw(int *out) {
         "pop cx\n\t"
         "pop bx\n\t"
         "pop ds"
-    );
-#else
+        );
+    #else
     // Medium (near data): out at [bp+6], DS = DGROUP throughout.
     __asm__ volatile (
         "push bx\n\t"
@@ -192,8 +192,8 @@ void mp_dos_getch_raw(int *out) {
         "pop dx\n\t"
         "pop cx\n\t"
         "pop bx"
-    );
-#endif
+        );
+    #endif
 }
 
 // IOCTL get-device-info for handle 0 (stdin): INT 21h AH=44h AL=00h, BX=0,
@@ -202,7 +202,7 @@ void mp_dos_getch_raw(int *out) {
 // it keeps the testable AH=3Fh byte path instead of blocking on the keyboard).
 void mp_dos_stdin_devinfo(int *out) {
     (void)out;
-#if DOS_FAR_DATA
+    #if DOS_FAR_DATA
     __asm__ volatile (
         "push ds\n\t"
         "push bx\n\t"
@@ -221,8 +221,8 @@ void mp_dos_stdin_devinfo(int *out) {
         "pop cx\n\t"
         "pop bx\n\t"
         "pop ds"
-    );
-#else
+        );
+    #else
     __asm__ volatile (
         "push bx\n\t"
         "push cx\n\t"
@@ -238,8 +238,8 @@ void mp_dos_stdin_devinfo(int *out) {
         "pop dx\n\t"
         "pop cx\n\t"
         "pop bx"
-    );
-#endif
+        );
+    #endif
 }
 
 // Console input-status check: INT 21h AH=0Bh returns AL=0xFF if a character is
@@ -248,7 +248,7 @@ void mp_dos_stdin_devinfo(int *out) {
 // continuation bytes of a Victor cursor-key escape sequence after reading ESC.
 void mp_dos_kbhit(int *out) {
     (void)out;
-#if DOS_FAR_DATA
+    #if DOS_FAR_DATA
     __asm__ volatile (
         "push ds\n\t"
         "push bx\n\t"
@@ -264,8 +264,8 @@ void mp_dos_kbhit(int *out) {
         "pop cx\n\t"
         "pop bx\n\t"
         "pop ds"
-    );
-#else
+        );
+    #else
     __asm__ volatile (
         "push bx\n\t"
         "push cx\n\t"
@@ -278,8 +278,8 @@ void mp_dos_kbhit(int *out) {
         "pop dx\n\t"
         "pop cx\n\t"
         "pop bx"
-    );
-#endif
+        );
+    #endif
 }
 
 int mp_hal_stdin_rx_chr(void) {
@@ -304,7 +304,7 @@ void mp_dos_load_file(const char *name, char *buf, int maxlen) {
     (void)name;
     (void)buf;
     (void)maxlen;
-#if DOS_FAR_DATA
+    #if DOS_FAR_DATA
     // name = far ptr (off [bp+6], seg [bp+8]); buf = far ptr (off [bp+10],
     // seg [bp+12]); maxlen = 2-byte int [bp+14].  bp-relative reads use SS, so
     // they stay valid after we repoint DS at the name/buffer segment.
@@ -345,8 +345,8 @@ void mp_dos_load_file(const char *name, char *buf, int maxlen) {
         "pop si\n\t"
         "pop bx\n\t"
         "pop ds"
-    );
-#else
+        );
+    #else
     // Medium (near data): DS = DGROUP = SS throughout; name [bp+6], buf [bp+8],
     // maxlen [bp+10]; all pointers are near (DS-relative).
     __asm__ volatile (
@@ -381,6 +381,6 @@ void mp_dos_load_file(const char *name, char *buf, int maxlen) {
         "mpdlfn_done:\n\t"
         "pop si\n\t"
         "pop bx"
-    );
-#endif
+        );
+    #endif
 }
