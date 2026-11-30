@@ -110,7 +110,7 @@ static void do_str(const char *src, mp_parse_input_kind_t input_kind) {
 static int g_repl_interactive;
 
 // Command-history ring + the scratch slot that stashes the live line while the
-// user browses history.  Under the far-data model these statics land in main's
+// user browses history.  Under the far-data model these static variables land in main's
 // own far segment, not the 64 KB DGROUP.  The ring is a FLAT array indexed with
 // an explicit REPL_BUF_MAX stride (repl_hist_slot) rather than a 2D array — the
 // curated py/*.c core never exercises 2D-array stride in minic, so keep to the

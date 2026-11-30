@@ -489,7 +489,7 @@ static mp_state_mem_area_t *gc_get_ptr_area(const void *ptr) {
 #endif
 extern size_t gc_dbg_watch_block;       // chunk block holding the watched qstr (0 = off)
 static void dsw_s(const char *s);
-static void dsw_h(unsigned long v, int nd);
+static void dsw_h(unsigned long v, int ndigits);
 #endif
 
 #ifdef TRACE_MARK
@@ -806,15 +806,15 @@ static void dsw_s(const char *s) {
     }
     mp_hal_stdout_tx_strn(s, n);
 }
-static void dsw_h(unsigned long v, int nd) {
+static void dsw_h(unsigned long v, int ndigits) {
     char b[8];
     int i;
-    for (i = nd - 1; i >= 0; i--) {
+    for (i = ndigits - 1; i >= 0; i--) {
         int d = (int)(v & 0xF);
         b[i] = (char)(d < 10 ? '0' + d : 'A' + d - 10);
         v >>= 4;
     }
-    mp_hal_stdout_tx_strn(b, nd);
+    mp_hal_stdout_tx_strn(b, ndigits);
 }
 // Look up the "churn" qstr and record its chunk block as an INTEGER global.
 // CRUCIAL: do the whole lookup here, in this helper's own (deep) frame, and

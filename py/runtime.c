@@ -246,13 +246,13 @@ static void dbgp_s(const char *s) {
     }
     mp_hal_stdout_tx_strn(s, n);
 }
-static void dbgp_x(unsigned long v, int nd) {
+static void dbgp_x(unsigned long v, int ndigits) {
     char t[8];
     int i;
-    for (i = nd - 1; i >= 0; i--) { t[i] = dbgp_hex[(int)(v & 0xF)];
+    for (i = ndigits - 1; i >= 0; i--) { t[i] = dbgp_hex[(int)(v & 0xF)];
                                     v >>= 4;
     }
-    mp_hal_stdout_tx_strn(t, (size_t)nd);
+    mp_hal_stdout_tx_strn(t, (size_t)ndigits);
 }
 #endif
 
