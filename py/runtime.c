@@ -241,14 +241,19 @@ void mp_hal_stdout_tx_strn(const char *str, size_t len);   // §4p probe (serial
 static const char dbgp_hex[] = "0123456789ABCDEF";
 static void dbgp_s(const char *s) {
     size_t n = 0;
-    while (s[n] != 0) { n++; }
+    while (s[n] != 0) {
+        n++;
+    }
     mp_hal_stdout_tx_strn(s, n);
 }
-static void dbgp_x(unsigned long v, int nd) {
+static void dbgp_x(unsigned long v, int ndigits) {
     char t[8];
     int i;
-    for (i = nd - 1; i >= 0; i--) { t[i] = dbgp_hex[(int)(v & 0xF)]; v >>= 4; }
-    mp_hal_stdout_tx_strn(t, (size_t)nd);
+    for (i = ndigits - 1; i >= 0; i--) {
+        t[i] = dbgp_hex[(int)(v & 0xF)];
+        v >>= 4;
+    }
+    mp_hal_stdout_tx_strn(t, (size_t)ndigits);
 }
 #endif
 
@@ -278,13 +283,19 @@ mp_obj_t MICROPY_WRAP_MP_LOAD_GLOBAL(mp_load_global)(qstr qst) {
                 const char *qs = qstr_str(qst);
                 unsigned long ql = (unsigned long)qstr_len(qst);
                 int k;
-                dbgp_s("NFq="); dbgp_x((unsigned long)(unsigned)qst, 4);
-                dbgp_s(" qp="); dbgp_x((unsigned long)(uintptr_t)qs, 8);
-                dbgp_s(" gp="); dbgp_x((unsigned long)(uintptr_t)mp_state_ctx.mem.area.gc_pool_start, 8);
-                dbgp_s(" ge="); dbgp_x((unsigned long)(uintptr_t)mp_state_ctx.mem.area.gc_pool_end, 8);
-                dbgp_s(" ql="); dbgp_x(ql, 4);
+                dbgp_s("NFq=");
+                dbgp_x((unsigned long)(unsigned)qst, 4);
+                dbgp_s(" qp=");
+                dbgp_x((unsigned long)(uintptr_t)qs, 8);
+                dbgp_s(" gp=");
+                dbgp_x((unsigned long)(uintptr_t)mp_state_ctx.mem.area.gc_pool_start, 8);
+                dbgp_s(" ge=");
+                dbgp_x((unsigned long)(uintptr_t)mp_state_ctx.mem.area.gc_pool_end, 8);
+                dbgp_s(" ql=");
+                dbgp_x(ql, 4);
                 dbgp_s(" qs=");
-                for (k = 0; k < 6; k++) { dbgp_x((unsigned long)(unsigned char)qs[k], 2); }
+                for (k = 0; k < 6; k++) { dbgp_x((unsigned long)(unsigned char)qs[k], 2);
+                }
                 dbgp_s("\n");
             }
             #endif

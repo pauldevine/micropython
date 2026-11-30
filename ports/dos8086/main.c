@@ -110,7 +110,7 @@ static void do_str(const char *src, mp_parse_input_kind_t input_kind) {
 static int g_repl_interactive;
 
 // Command-history ring + the scratch slot that stashes the live line while the
-// user browses history.  Under the far-data model these statics land in main's
+// user browses history.  Under the far-data model these static variables land in main's
 // own far segment, not the 64 KB DGROUP.  The ring is a FLAT array indexed with
 // an explicit REPL_BUF_MAX stride (repl_hist_slot) rather than a 2D array — the
 // curated py/*.c core never exercises 2D-array stride in minic, so keep to the
@@ -179,7 +179,7 @@ static void repl_redraw_tail(const char *buf, int len, int pos) {
 // Replace the on-screen line (and buf) with `newline`: park the cursor at the
 // start of input, blank the old text, then print the replacement.
 static void repl_replace_line(char *buf, int *len, int *pos, int maxlen,
-                              const char *newline) {
+    const char *newline) {
     while (*pos > 0) {
         mp_hal_stdout_tx_strn("\b", 1);
         (*pos)--;
@@ -226,11 +226,21 @@ static int repl_decode_esc(void) {
         mp_dos_getch_raw(&b2);
         f = b2 & 0xFF;
     }
-    if (f == 'A') return ACT_UP;
-    if (f == 'B') return ACT_DOWN;
-    if (f == 'C') return ACT_RIGHT;
-    if (f == 'D') return ACT_LEFT;
-    if (f == 'H') return ACT_HOME;
+    if (f == 'A') {
+        return ACT_UP;
+    }
+    if (f == 'B') {
+        return ACT_DOWN;
+    }
+    if (f == 'C') {
+        return ACT_RIGHT;
+    }
+    if (f == 'D') {
+        return ACT_LEFT;
+    }
+    if (f == 'H') {
+        return ACT_HOME;
+    }
     return ACT_NONE;
 }
 
@@ -660,10 +670,14 @@ static void dbg_churn_atb(const char *tag) {
     unsigned long blk = (unsigned long)(d / 16);
     unsigned char atb = mp_state_ctx.mem.area.gc_alloc_table_start[blk / 4];
     int kind = (atb >> ((int)(blk % 4) * 2)) & 3;
-    dbg_s("CB"); dbg_s(tag);
-    dbg_s(" cs="); dbg_h32((unsigned long)(uintptr_t)cs);
-    dbg_s(" blk="); dbg_h32(blk);
-    dbg_s(" k="); dbg_h16((unsigned)kind);
+    dbg_s("CB");
+    dbg_s(tag);
+    dbg_s(" cs=");
+    dbg_h32((unsigned long)(uintptr_t)cs);
+    dbg_s(" blk=");
+    dbg_h32(blk);
+    dbg_s(" k=");
+    dbg_h16((unsigned)kind);
     dbg_s("\n");
 }
 #endif
@@ -673,18 +687,18 @@ extern void gc_dbg_update_watch(void);
 #endif
 
 void gc_collect(void) {
-#if MP_DBG_SWEEP
+    #if MP_DBG_SWEEP
     // §4q: record (as an INTEGER block) the chunk holding the "churn" qstr.
     // The lookup is done entirely inside gc_dbg_update_watch so NO chunk pointer
     // lands in gc_collect's frame (which the conservative scan below covers) —
     // otherwise the observer pointer would itself root the chunk and mask the
     // freed-while-live bug.  gc.c then reports whether the MARK phase marked it.
     gc_dbg_update_watch();
-#endif
-#if MP_DBG_GLOBALS
+    #endif
+    #if MP_DBG_GLOBALS
     dbg_churn_atb("b");               // before mark/sweep
-#endif
-#if MP_DBG_GC
+    #endif
+    #if MP_DBG_GC
     {
         char t[6];
         int n = dbg_gc_n++;
@@ -694,7 +708,7 @@ void gc_collect(void) {
         t[3] = 0;
         dbg_dump_globals(t);
     }
-#endif
+    #endif
     gc_collect_start();
 
     volatile int stack_dummy;
@@ -704,10 +718,10 @@ void gc_collect(void) {
     gc_collect_root((void **)lo,       nbytes / sizeof(void *));
     gc_collect_root((void **)(lo + 2), (nbytes - 2) / sizeof(void *));
     gc_collect_end();
-#if MP_DBG_GLOBALS
+    #if MP_DBG_GLOBALS
     dbg_churn_atb("a");               // after mark/sweep — FREE here = swept-while-live
-#endif
-#if MP_DBG_GC
+    #endif
+    #if MP_DBG_GC
     {
         char t[6];
         int n = dbg_gc_n - 1;         // the collection we just finished
@@ -717,7 +731,7 @@ void gc_collect(void) {
         t[3] = 0;
         dbg_dump_globals(t);
     }
-#endif
+    #endif
 }
 
 #if MP_DBG_VM
